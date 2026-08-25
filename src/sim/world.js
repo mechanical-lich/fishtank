@@ -1,13 +1,20 @@
-// The living tank: terrain, water, and everything swimming in it.
+// The living tank: terrain, water, food, and everything swimming in it.
 //
 // Stepping is on a fixed timestep so the simulation behaves the same whether
 // the browser is running at 60fps, 144fps, or stuttering.
+//
+// Each fish runs the same loop every tick: sense the world, decide on actions,
+// have the body carry them out. Only the middle step will change when brains
+// replace the hard-coded pilot.
 
 import { RNG } from '../core/rng.js';
 import { Tank } from '../tank/tank.js';
 import { Fish } from '../fish/fish.js';
 import { SwimBody } from './body.js';
-import { Wander } from './wander.js';
+import { Pilot } from './pilot.js';
+import { sense } from './senses.js';
+import { applyActions, EAT, BITE } from './actions.js';
+import { Food, FLAKE } from './food.js';
 
 export const FIXED_STEP = 1 / 60;
 const MAX_CATCHUP = 5; // steps per frame, so a slow tab cannot spiral
@@ -18,6 +25,8 @@ export class Swimmer {
         this.fish = fish;
         this.body = body;
         this.controller = controller;
+        this.actions = {};
+        this.meals = 0;
     }
 
     get x() { return this.body.x; }
@@ -26,9 +35,12 @@ export class Swimmer {
     /** Fish sprites are drawn facing left, so swimming right means mirrored. */
     get facingRight() { return Math.cos(this.body.heading) > 0; }
 
-    step(tank, dt) {
-        const control = this.controller.control(this.body, tank, dt);
-        this.body.step(tank, control, dt);
+    /** Sense, decide, act. */
+    step(world, dt) {
+        const senses = sense(this, world);
+        this.actions = this.controller.decide(senses, this, world.tank, dt);
+        applyActions(this.body, this.actions, dt);
+        this.body.step(world.tank, dt);
     }
 }
 
@@ -42,6 +54,10 @@ export class World {
         this.tank = new Tank({ seed: this.rng.int(1, 1e9), ...tank });
 
         this.swimmers = [];
+        this.food = [];
+        /** Bites landed this step, for a health system that does not exist yet. */
+        this.bites = [];
+
         this.time = 0;
         this.accumulator = 0;
 
@@ -65,7 +81,7 @@ export class World {
             physiology: fish.physiology,
         });
 
-        const swimmer = new Swimmer(fish, body, new Wander(fish, this.rng.fork()));
+        const swimmer = new Swimmer(fish, body, new Pilot(fish, this.rng.fork()));
         this.swimmers.push(swimmer);
         return swimmer;
     }
@@ -75,10 +91,64 @@ export class World {
         if (index >= 0) this.swimmers.splice(index, 1);
     }
 
+    /** Drop a flake of food at a world position. */
+    dropFood(x, y, options = {}) {
+        const food = new Food({ x, y, kind: FLAKE, ...options });
+        this.food.push(food);
+        return food;
+    }
+
     /** One fixed step of simulation. */
     stepOnce(dt = FIXED_STEP) {
-        for (const swimmer of this.swimmers) swimmer.step(this.tank, dt);
+        this.bites.length = 0;
+
+        for (const swimmer of this.swimmers) swimmer.step(this, dt);
+        for (const food of this.food) food.step(this.tank, dt);
+
+        this.#resolveMouths();
+
+        if (this.food.some((f) => f.eaten)) {
+            this.food = this.food.filter((f) => !f.eaten);
+        }
         this.time += dt;
+    }
+
+    /**
+     * Settle everything that happens at a mouth. The world does this rather
+     * than the body, because only the world knows what is floating in front of
+     * a given fish.
+     */
+    #resolveMouths() {
+        for (const swimmer of this.swimmers) {
+            const eating = (swimmer.actions[EAT] ?? 0) > 0;
+            const biting = (swimmer.actions[BITE] ?? 0) > 0;
+            if (!eating && !biting) continue;
+
+            const mouth = swimmer.body.mouth;
+            const reach = swimmer.body.physical.length * 0.45;
+
+            if (eating) {
+                for (const food of this.food) {
+                    if (food.eaten) continue;
+                    if (Math.hypot(food.x - mouth.x, food.y - mouth.y) > reach + food.size) continue;
+                    food.eaten = true;
+                    swimmer.meals++;
+                    break; // one mouthful at a time
+                }
+            }
+
+            if (biting) {
+                for (const other of this.swimmers) {
+                    if (other === swimmer) continue;
+                    const gap = Math.hypot(other.x - mouth.x, other.y - mouth.y);
+                    if (gap > reach + other.body.physical.length * 0.4) continue;
+                    // Nothing consumes this yet; it is here so a later health
+                    // system has the event rather than having to infer it.
+                    this.bites.push({ biter: swimmer, target: other });
+                    break;
+                }
+            }
+        }
     }
 
     /**

@@ -105,19 +105,30 @@ function frame(now) {
     requestAnimationFrame(frame);
 }
 
+/** The actions a fish is currently taking, strongest first. */
+function describeActions(actions) {
+    return Object.entries(actions ?? {})
+        .filter(([, amount]) => amount > 0.01)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([name]) => name)
+        .join(' ');
+}
+
 function updateReadout() {
     const { world } = state;
     const lines = [
-        `${world.swimmers.length} fish   ${state.fps.toFixed(0)} fps   ${camera.zoom.toFixed(2)}×`,
-        `tank ${world.tank.widthTiles}×${world.tank.heightTiles} tiles`,
+        `${world.swimmers.length} fish   ${world.food.length} food   ${state.fps.toFixed(0)} fps`,
+        `tank ${world.tank.widthTiles}×${world.tank.heightTiles} tiles   ${camera.zoom.toFixed(2)}×`,
     ];
 
     if (state.followed) {
-        const { fish, body } = state.followed;
+        const { fish, body, controller, meals } = state.followed;
         lines.push(
             `following ${fish.id}`,
             `  speed ${body.speed.toFixed(1)}  bladder ${(body.inflation * 100).toFixed(0)}%`,
-            `  ${fish.area}px  aspect ${fish.aspectRatio.toFixed(2)}`,
+            `  ${controller.target ? 'chasing food' : 'roaming'}   meals ${meals}`,
+            `  doing: ${describeActions(state.followed.actions) || 'coasting'}`,
         );
     }
     ui.readout.textContent = lines.join('\n');
@@ -208,7 +219,28 @@ function endPointer(e) {
     // Fingers are blunt: give touch a much larger grab radius than a mouse.
     const radius = e.pointerType === 'mouse' ? 28 : 48;
     const picked = renderer.pickSwimmer(state.world, camera, point.x, point.y, radius);
-    state.followed = picked === state.followed ? null : picked;
+
+    // Tapping a fish follows it; tapping open water feeds them.
+    if (picked) {
+        state.followed = picked === state.followed ? null : picked;
+        return;
+    }
+    dropFoodAt(point.x, point.y);
+}
+
+/** Scatter a small pinch of flakes, so feeding does not need pixel accuracy. */
+function dropFoodAt(screenX, screenY) {
+    const where = camera.screenToWorld(screenX, screenY, renderer.viewport);
+    const { tank } = state.world;
+    if (!tank.contains(where.x, where.y) || tank.isSolidAt(where.x, where.y)) return;
+
+    const flakes = 3;
+    for (let i = 0; i < flakes; i++) {
+        const x = where.x + (state.rng.next() - 0.5) * 14;
+        const y = where.y + (state.rng.next() - 0.5) * 10;
+        if (tank.isSolidAt(x, y) || !tank.contains(x, y)) continue;
+        state.world.dropFood(x, y, { size: 2 + Math.round(state.rng.next()) });
+    }
 }
 
 ui.canvas.addEventListener('pointerup', endPointer);

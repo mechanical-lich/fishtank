@@ -35,27 +35,47 @@ export class SwimBody {
         // How full the swim bladder is, 0 to 1. Starts neutral-ish.
         this.inflation = 0.5;
 
+        // Set by applyActions each tick and consumed by step(); a body with no
+        // mind driving it simply coasts.
+        this.thrustCommand = 0;
+        this.brakeCommand = 0;
+        this.flipCooldown = 0;
+
         this.grounded = false;
         this.bumped = false;
     }
 
     get speed() { return Math.hypot(this.vx, this.vy); }
 
+    /** Only a fish with a real bladder can float and sink on command. */
+    get hasSwimBladder() { return this.physiology.bladderCapacity > 0; }
+
+    /** Radians per second this body can tilt, in its own length-adjusted way. */
+    get turnRate() {
+        const agility = this.physiology.turnAgility * (20 / Math.max(12, this.physical.length));
+        return 2.4 * agility;
+    }
+
+    /** Where the mouth is: the nose of the fish, in world coordinates. */
+    get mouth() {
+        const reach = this.physical.length * 0.5;
+        return {
+            x: this.x + Math.cos(this.heading) * reach,
+            y: this.y + Math.sin(this.heading) * reach,
+        };
+    }
+
     /** Half extents used for collision, a little tighter than the sprite. */
     get halfWidth() { return this.physical.length * 0.32; }
     get halfHeight() { return this.physical.height * 0.32; }
 
     /**
-     * Advance one fixed step.
+     * Advance one fixed step, using whatever commands the last actions left.
      * @param {import('../tank/tank.js').Tank} tank
-     * @param {{targetHeading: number, throttle: number, inflation: number}} control
      * @param {number} dt seconds
      */
-    step(tank, control, dt) {
-        this.#turnToward(control.targetHeading, dt);
-        this.#breatheBladder(control.inflation, dt);
-
-        const { fx, fy } = this.#forces(tank, control.throttle);
+    step(tank, dt) {
+        const { fx, fy } = this.#forces(tank);
 
         // Semi-implicit Euler: velocity first, then position, which stays
         // stable with strong drag far better than the explicit form.
@@ -66,27 +86,14 @@ export class SwimBody {
         this.y += this.vy * dt;
 
         this.#resolveCollisions(tank);
-    }
-
-    #turnToward(targetHeading, dt) {
-        const { turnAgility } = this.physiology;
-        // Long bodies swing around more slowly than stubby ones.
-        const agility = turnAgility * (20 / Math.max(12, this.physical.length));
-        const maxTurn = 2.4 * agility * dt;
-
-        const delta = angleDelta(this.heading, targetHeading);
-        this.heading += Math.abs(delta) <= maxTurn ? delta : Math.sign(delta) * maxTurn;
         this.heading = ((this.heading % TAU) + TAU) % TAU;
+
+        // Commands last exactly one tick: a mind must keep asking.
+        this.thrustCommand = 0;
+        this.brakeCommand = 0;
     }
 
-    #breatheBladder(target, dt) {
-        const rate = this.physiology.bladderResponse * dt;
-        const delta = (target ?? 0.5) - this.inflation;
-        this.inflation += Math.abs(delta) <= rate ? delta : Math.sign(delta) * rate;
-        this.inflation = Math.min(1, Math.max(0, this.inflation));
-    }
-
-    #forces(tank, throttle) {
+    #forces(tank) {
         const { volume, mass, forwardDrag, lateralDrag, frontalArea, lateralArea } = this.physical;
         const { bladderCapacity } = this.physiology;
 
@@ -107,10 +114,18 @@ export class SwimBody {
         const dragForward = -q * forwardDrag * frontalArea * Math.abs(forward) * forward;
         const dragLateral = -q * lateralDrag * lateralArea * Math.abs(lateral) * lateral;
 
-        const thrust = this.physical.thrust * Math.max(0, Math.min(1, throttle));
+        // Signed: negative means backing up, which the action layer already
+        // scaled down to what fins can actually manage in reverse.
+        const thrust = this.physical.thrust * Math.max(-1, Math.min(1, this.thrustCommand));
 
         let fx = (thrust + dragForward) * cos - dragLateral * sin;
         let fy = (thrust + dragForward) * sin + dragLateral * cos;
+
+        // Braking is the fish flaring its fins: a force straight against travel.
+        if (this.brakeCommand > 0) {
+            fx -= this.vx * mass * this.brakeCommand;
+            fy -= this.vy * mass * this.brakeCommand;
+        }
 
         // Weight pulls down; the water pushes back on whatever the fish
         // displaces. The swim bladder adds displacement without adding mass,

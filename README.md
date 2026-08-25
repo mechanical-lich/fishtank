@@ -32,11 +32,14 @@ node tools/ascii-preview.js 6 42
 
 ## Status
 
-- **Phase 1 — fish bodies.** Done. Fish generate from DNA, breed, mutate, serialize.
-- **Phase 2 — the tank.** Done. Tile terrain, water physics, and fish swimming
-  around under a hard-coded wander controller.
-- **Next — brains.** The wander controller is a placeholder shaped like the real
-  thing (see below).
+- **Fish bodies.** Done. Fish generate from DNA, breed, mutate, serialize.
+- **The tank.** Done. Tile terrain, water physics, side-scrolling view.
+- **Actions, senses and food.** Done. The action and sense vocabularies from
+  `docs/fish_actions.md` and `docs/fish_senses.md`, tap-to-feed, and foraging.
+- **Next — real brains.** See `docs/phase2-plan.md`. Everything a brain needs is
+  in place: it consumes the sense inputs and emits the actions. **There is no
+  neural network anywhere yet** — `sim/pilot.js` is hard-coded if/else logic
+  wearing the same interface a brain will.
 
 ## How it fits together
 
@@ -62,8 +65,11 @@ src/tank/
   render.js     draws water, terrain and fish
 src/sim/
   body.js       thrust-based physics for one swimming fish
-  wander.js     the hard-coded controller standing in for a brain
-  world.js      tank + swimmers, stepped on a fixed timestep
+  actions.js    the action vocabulary from docs/fish_actions.md
+  senses.js     the sense inputs from docs/fish_senses.md
+  pilot.js      the hard-coded mind standing in for a brain
+  food.js       flakes that sink, drift and get eaten
+  world.js      tank + swimmers + food, stepped on a fixed timestep
 src/demo/
   tank.js       the aquarium page
   hatchery.js   the body gallery page
@@ -137,20 +143,59 @@ the demo page changes them live.
 Stepping is on a fixed 1/60s timestep with an accumulator, so the simulation
 behaves identically at 60fps, 144fps, or while a slow tab catches up.
 
-### Brains, or the lack of them
+### Sense, decide, act
 
-`sim/wander.js` is a hard-coded stand-in. It produces exactly the three controls a
-real brain will produce — a heading to aim at, a throttle, and a bladder
-inflation — so when brains land they replace that one class and nothing around it
-changes. The `instinct` chromosome that feeds it is kept separate from the
-`physiology` chromosome of organs for the same reason: instincts are what a brain
-supersedes, organs are what it drives.
+Every fish runs the same loop each tick, and it is deliberately the same shape a
+real brain will slot into:
+
+```
+senses.js  ->  pilot.js  ->  actions.js  ->  body.js
+ what it       what it        what a fish     what the
+ perceives     decides        can do          water does
+```
+
+**Actions** (`sim/actions.js`) are exactly the vocabulary in
+`docs/fish_actions.md` — tilt up and down, move forward and backward, brake, flip
+left/right/over, eat, bite, and float or sink for fish with a swim bladder. Each
+carries an amount in `[0, 1]`, so a brain can emit them as neuron activations.
+
+They are deliberately *incremental*: a fish asks to tilt, not to face a bearing,
+and asks to float, not for a target inflation. Commands last exactly one tick, so
+a mind that goes quiet leaves a fish coasting rather than frozen mid-command.
+Tilting is clamped short of vertical and flipping mirrors the body about the
+vertical (keeping the pitch), so no sequence of actions can leave a fish swimming
+upside down. Flips have a short cooldown so a twitchy mind cannot vibrate.
+
+**Senses** (`sim/senses.js`) produce the named inputs from `docs/fish_senses.md` —
+`0_is_food`, `0_distance`, `blocked_front`, `bumped_below` and the rest — as a flat
+map ready to feed an attention lobe.
+
+**The pilot** (`sim/pilot.js`) is a hard-coded mind: a small priority ladder that
+gets out of the rock, goes after any food it can see, and otherwise roams and holds
+a comfortable depth. When the brain port lands it replaces this one class and
+nothing on either side of it changes. The `instinct` chromosome that feeds it is
+kept separate from the `physiology` chromosome of organs for the same reason:
+instincts are what a brain supersedes, organs are what it drives.
+
+### Food
+
+Tap the water to scatter a pinch of flakes. They sink, drift with the current, and
+settle on the bottom until something eats them. A fish that sees food turns to
+face it, aims its nose, swims over, and eats when its mouth reaches it — all
+through the same actions above, with no special-case movement code.
+
+Eating and biting are resolved by the world rather than the body, because only the
+world knows what is floating in front of a given mouth. Bites are recorded in
+`world.bites` and nothing consumes them yet; they are there so a later health and
+energy system has the event rather than having to infer it.
 
 ### The view
 
 The tank opens **covered**: water to every edge, the tank scrolling off to the
 sides — the side-on aquarium view. "Fit" zooms out to the whole tank at once.
-Drag or swipe to pan, pinch or scroll to zoom, tap a fish to follow it.
+Drag or swipe to pan, pinch or scroll to zoom, tap a fish to follow it, and tap
+open water to drop food. Following a fish reports what it is doing, in the same
+action names the pilot is emitting.
 
 `globalThis.fishtank` exposes the running world, camera and renderer for poking
 at from the browser console.

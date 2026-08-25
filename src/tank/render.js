@@ -70,6 +70,7 @@ export class TankRenderer {
         this.#drawWater(tank, camera);
         this.#drawLightShafts(tank, camera, world.time);
         this.#drawTerrain(tank, camera);
+        this.#drawFood(world, camera);
 
         for (const swimmer of world.swimmers) this.#drawSwimmer(swimmer, camera);
 
@@ -197,6 +198,29 @@ export class TankRenderer {
                 screen.x + size * (0.5 + offset) + sway * 1.6, screen.y,
             );
             ctx.stroke();
+        }
+    }
+
+    /** Flakes, drawn as chunky pixels to match the fish. */
+    #drawFood(world, camera) {
+        const { ctx, viewport } = this;
+        // At least a pixel across, so a flake stays visible zoomed right out.
+        const pixel = Math.max(1, Math.round(camera.zoom));
+
+        for (const food of world.food) {
+            if (food.eaten) continue;
+            const screen = camera.worldToScreen(food.x, food.y, viewport);
+            const size = Math.max(pixel, Math.round(food.size * camera.zoom));
+            if (screen.x < -size || screen.x > viewport.width + size) continue;
+            if (screen.y < -size || screen.y > viewport.height + size) continue;
+
+            const x = Math.round(screen.x - size / 2);
+            const y = Math.round(screen.y - size / 2);
+
+            ctx.fillStyle = rgb(shade(food.color, -70));
+            ctx.fillRect(x - pixel, y - pixel, size + pixel * 2, size + pixel * 2);
+            ctx.fillStyle = rgb(food.color);
+            ctx.fillRect(x, y, size, size);
         }
     }
 
