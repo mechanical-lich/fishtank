@@ -1,0 +1,14 @@
+{
+  "name": "fishtank",
+  "version": "1.0.0",
+  "description": "A fish tank with genetics and neural networks",
+  "license": "ISC",
+  "author": "Mechanical Lich",
+  "type": "module",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "test": "node tests/run.js"
+  }
+}

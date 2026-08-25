@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#0b1c2c">
+    <title>Fishtank — Hatchery</title>
+    <style>
+        :root {
+            --deep: #0b1c2c;
+            --water: #12304a;
+            --edge: #1d4a6b;
+            --ink: #dceaf5;
+            --dim: #7fa3bd;
+            --accent: #4fd1c5;
+            --warn: #f6ad55;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            /* Mobile first: tight padding, opened up on wider screens below. */
+            padding: 14px;
+            -webkit-text-size-adjust: 100%;
+            background: var(--deep);
+            color: var(--ink);
+            font: 14px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+        }
+
+        h1 { font-size: 18px; margin: 0 0 4px; letter-spacing: 0.04em; }
+        h2 { font-size: 13px; margin: 0 0 10px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.12em; }
+        p.lede { margin: 0 0 20px; color: var(--dim); }
+
+        section {
+            background: var(--water);
+            border: 1px solid var(--edge);
+            border-radius: 8px;
+            padding: 16px;
+            margin-bottom: 18px;
+        }
+
+        .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 14px; }
+
+        button {
+            background: var(--edge);
+            color: var(--ink);
+            border: 1px solid #2d6690;
+            border-radius: 7px;
+            padding: 0 14px;
+            min-height: 44px;
+            font: inherit;
+            cursor: pointer;
+            touch-action: manipulation;
+            user-select: none;
+        }
+        button:hover { background: #2d6690; }
+        button:active { background: #2d6690; }
+        button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+        label { color: var(--dim); display: flex; align-items: center; gap: 8px; min-height: 44px; }
+        input[type=range] {
+            accent-color: var(--accent);
+            height: 44px;
+            touch-action: none;
+            flex: 1;
+            min-width: 90px;
+        }
+        input[type=text], textarea {
+            background: var(--deep);
+            color: var(--ink);
+            border: 1px solid var(--edge);
+            border-radius: 6px;
+            padding: 8px;
+            font: inherit;
+            /* 16px keeps iOS from zooming the page on focus. */
+            font-size: 16px;
+            min-height: 44px;
+            width: 100%;
+        }
+
+        .gallery { display: flex; flex-wrap: wrap; gap: 10px; }
+
+        .cell {
+            position: relative;
+            background: #0e2438;
+            border: 1px solid var(--edge);
+            border-radius: 6px;
+            padding: 4px;
+            cursor: pointer;
+            line-height: 0;
+        }
+        .cell:hover { border-color: var(--accent); }
+        .cell.parent-a { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+        .cell.parent-b { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn); }
+
+        .cell .tag {
+            position: absolute; top: 2px; left: 4px;
+            font-size: 9px; line-height: 1; color: var(--deep);
+            background: var(--accent); border-radius: 2px; padding: 1px 3px;
+        }
+        .cell.parent-b .tag { background: var(--warn); }
+
+        .breeding { display: flex; gap: 20px; flex-wrap: wrap; align-items: flex-start; }
+        .parents { display: flex; gap: 10px; align-items: center; }
+        .slot { text-align: center; color: var(--dim); font-size: 11px; }
+        .slot .empty {
+            width: 92px; height: 68px; border: 1px dashed var(--edge);
+            border-radius: 6px; display: grid; place-items: center;
+        }
+
+        table { border-collapse: collapse; font-size: 12px; }
+        td { padding: 1px 12px 1px 0; }
+        td.gene { color: var(--dim); }
+        td.val { color: var(--accent); }
+
+        .inspect { display: flex; gap: 20px; flex-wrap: wrap; align-items: flex-start; }
+        .dna { margin-top: 12px; }
+        .dna textarea { height: 80px; resize: vertical; font-size: 11px; }
+        .error { color: #fc8181; min-height: 18px; }
+        .hint { color: var(--dim); font-size: 12px; }
+
+        /* The parent slots and offspring row stack on a phone. */
+        @media (max-width: 620px) {
+            .breeding { flex-direction: column; }
+            .slot .empty { width: 84px; height: 62px; }
+        }
+
+        @media (min-width: 700px) {
+            body { padding: 24px; }
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Fishtank — Hatchery</h1>
+    <p class="lede">Every fish below is drawn from its DNA. Click one to inspect it; click two to breed them. <a href="index.html" style="color:var(--accent)">Back to the tank →</a></p>
+
+    <section>
+        <h2>Hatchery</h2>
+        <div class="controls">
+            <button id="regenerate">New batch</button>
+            <label>seed <input type="text" id="seed" value="1" style="width:90px"></label>
+            <label>scale
+                <input type="range" id="scale" min="2" max="8" value="4">
+                <span id="scaleValue">4×</span>
+            </label>
+        </div>
+        <div class="gallery" id="gallery"></div>
+    </section>
+
+    <section>
+        <h2>Breeding</h2>
+        <div class="breeding">
+            <div class="parents">
+                <div class="slot"><div id="slotA" class="empty">A</div><div>parent A</div></div>
+                <div class="slot"><div id="slotB" class="empty">B</div><div>parent B</div></div>
+            </div>
+            <div>
+                <div class="controls">
+                    <button id="breed" disabled>Spawn 8 offspring</button>
+                    <label>mutation
+                        <input type="range" id="mutation" min="0" max="40" value="8">
+                        <span id="mutationValue">0.08</span>
+                    </label>
+                    <button id="clearParents">Clear</button>
+                </div>
+                <div class="gallery" id="offspring"></div>
+            </div>
+        </div>
+    </section>
+
+    <section>
+        <h2>Inspector</h2>
+        <div class="inspect">
+            <div id="inspectSprite" class="hint">Click a fish to inspect its genes.</div>
+            <div id="inspectGenes"></div>
+        </div>
+        <div class="dna">
+            <div class="hint">DNA — paste one here and press enter to grow it.</div>
+            <textarea id="dnaBox" spellcheck="false"></textarea>
+            <div class="error" id="dnaError"></div>
+        </div>
+    </section>
+
+    <script type="module" src="src/demo/hatchery.js"></script>
+</body>
+
+</html>
