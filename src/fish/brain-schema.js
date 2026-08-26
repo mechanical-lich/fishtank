@@ -46,7 +46,10 @@ export const DRIVE_NEURONS = ['hunger'];
 export const SENSE_NEURONS = [
     ...Array.from({ length: ATTENTION_SLOTS }, (_, i) => slotSenses(i)).flat(),
     ...IT_SENSES,
-    'blocked_front',
+    // The vertical terrain senses exist and are reported, but nothing is wired
+    // to them yet: a reflex that inflates on "floor below" drives the bladder to
+    // its stops and makes fish yo-yo, which measured worse than leaving them be.
+    'blocked_front', 'blocked_above', 'blocked_below',
 ];
 
 /** Every input a lab can drive by hand, drives included. */
@@ -189,6 +192,7 @@ function decisionWiring(decisions) {
         // also has to out-argue swimming, or the fish glides through its meal.
         synapse(SENSORY, 'it_is_in_range', DECISION, 'eat', 1.8),
         synapse(SENSORY, 'it_is_food', DECISION, 'eat', 1.5),
+
     ];
     return synapses.filter((s) => decisions.includes(s.to));
 }

@@ -253,3 +253,69 @@ export function droppedFoodEventuallyGetsEaten() {
     assert.strictEqual(world.food.length, 0,
         `${world.food.length} flakes were still uneaten after 90 seconds`);
 }
+
+// --- food decay -------------------------------------------------------------
+
+export function foodRotsAwayEventually() {
+    const world = feedingTank();
+    const food = world.dropFood(400, 120);
+    assert.ok(!food.spoiled, 'a fresh flake is not spoiled');
+    assert.strictEqual(food.freshness, 1);
+
+    runFor(world, food.lifespan + 5);
+    assert.strictEqual(world.food.length, 0, 'the world should clear rotted food away');
+}
+
+export function foodLastsLongEnoughToReachTheBottomAndSit() {
+    // Bottom feeding has to be a real option, so a flake must survive the sink
+    // and then linger.
+    const world = feedingTank();
+    const food = world.dropFood(400, world.tank.height * 0.28);
+
+    let settledAt = null;
+    for (let i = 0; i < Math.round(food.lifespan / FIXED_STEP); i++) {
+        world.stepOnce();
+        if (food.settled && settledAt === null) settledAt = food.age;
+        if (world.food.length === 0) break;
+    }
+
+    assert.ok(settledAt !== null, 'it should reach the bottom before rotting');
+    assert.ok(food.lifespan - settledAt > 30,
+        `it should sit on the bed a while, only got ${(food.lifespan - settledAt).toFixed(0)}s`);
+}
+
+export function aRottingFlakeFadesFirst() {
+    const world = feedingTank();
+    const food = world.dropFood(400, 120);
+
+    food.age = food.lifespan * 0.5;
+    assert.strictEqual(food.freshness, 1, 'still good halfway through');
+
+    food.age = food.lifespan * 0.9;
+    assert.ok(food.freshness > 0 && food.freshness < 1, 'visibly going over near the end');
+
+    food.age = food.lifespan;
+    assert.strictEqual(food.freshness, 0);
+}
+
+export function spoiledFoodCannotBeSeenOrEaten() {
+    const world = feedingTank();
+    const swimmer = world.spawn(midFish(), { x: 300, y: 200 });
+    const food = world.dropFood(330, 200);
+
+    assert.ok(sense(swimmer, world).nearestFood, 'fresh food is visible');
+    food.age = food.lifespan;
+    assert.strictEqual(sense(swimmer, world).nearestFood, null, 'rotted food is not');
+}
+
+export function uneatenFoodDoesNotPileUpForever() {
+    // The whole point: a tank fed steadily should reach a ceiling rather than
+    // accumulating every flake it was ever given.
+    const world = feedingTank();
+    for (let round = 0; round < 40; round++) {
+        for (let k = 0; k < 5; k++) world.dropFood(120 + k * 130, 120);
+        runFor(world, 10);
+    }
+    assert.ok(world.food.length < 120,
+        `food should reach a steady state, found ${world.food.length} flakes`);
+}

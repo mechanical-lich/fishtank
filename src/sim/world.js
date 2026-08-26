@@ -16,11 +16,9 @@ import { BrainPilot } from './brain-pilot.js';
 import { sense } from './senses.js';
 import { applyActions, EAT, BITE } from './actions.js';
 import { Food, FLAKE } from './food.js';
+import { energyCapacity, startingEnergy, energyCost, DIGESTIVE_EFFICIENCY } from './metabolism.js';
 
 export const FIXED_STEP = 1 / 60;
-
-/** How fast an unfed fish gets hungry, per second. */
-const HUNGER_RATE = 1 / 90;
 const MAX_CATCHUP = 5; // steps per frame, so a slow tab cannot spiral
 
 /** One fish, its physics, and whatever is steering it. */
@@ -32,12 +30,31 @@ export class Swimmer {
         this.actions = {};
         this.meals = 0;
 
-        /**
-         * How hungry it is, 0 to 1. Rises with time and drops when it eats.
-         * A placeholder for the digestive system, but enough to give the brain
-         * a drive to act on and a reason for food to matter.
-         */
-        this.hunger = 0.5;
+        /** What it has left to spend on living. Food is the only source. */
+        this.energy = startingEnergy(fish.physical);
+        this.capacity = energyCapacity(fish.physical);
+
+        /** Total burned over its life, so a fish's history is inspectable. */
+        this.burned = 0;
+    }
+
+    /**
+     * Hunger is not a clock — it is how empty the tank is. That means a brain
+     * driven by hunger is driven by something its own behaviour changes.
+     */
+    get hunger() {
+        return Math.min(1, Math.max(0, 1 - this.energy / this.capacity));
+    }
+
+    /** 0 to 1, for readouts and later for deciding who is fit to breed. */
+    get condition() {
+        return Math.min(1, Math.max(0, this.energy / this.capacity));
+    }
+
+    /** Take in a meal, capped at what the fish can actually hold. */
+    feed(amount) {
+        this.energy = Math.min(this.capacity, this.energy + amount * DIGESTIVE_EFFICIENCY);
+        this.meals++;
     }
 
     get x() { return this.body.x; }
@@ -46,14 +63,20 @@ export class Swimmer {
     /** Fish sprites are drawn facing left, so swimming right means mirrored. */
     get facingRight() { return Math.cos(this.body.heading) > 0; }
 
-    /** Sense, decide, act. */
+    /** Sense, decide, act — and pay for it. */
     step(world, dt) {
-        this.hunger = Math.min(1, this.hunger + dt * HUNGER_RATE);
         // The mind's attention, decided last tick, chooses what 'it' refers to.
         const senses = sense(this, world, this.controller.focusSlot ?? null);
         this.actions = this.controller.decide(senses, this, world.tank, dt);
         applyActions(this.body, this.actions, dt);
+
+        // Read the effort before the body consumes and clears it.
+        const effort = Math.abs(this.body.thrustCommand);
         this.body.step(world.tank, dt);
+
+        const spent = energyCost(this.body.physical, effort, dt);
+        this.energy = Math.max(0, this.energy - spent);
+        this.burned += spent;
     }
 }
 
@@ -94,6 +117,7 @@ export class World {
             heading: this.rng.chance(0.5) ? 0 : Math.PI,
             physical: fish.physical,
             physiology: fish.physiology,
+            waterDensity: this.tank.densityAt(spot.y),
         });
 
         const controller = this.minds === 'pilot'
@@ -125,8 +149,9 @@ export class World {
 
         this.#resolveMouths();
 
-        if (this.food.some((f) => f.eaten)) {
-            this.food = this.food.filter((f) => !f.eaten);
+        // Clear away anything eaten or rotted.
+        if (this.food.some((f) => f.eaten || f.spoiled)) {
+            this.food = this.food.filter((f) => !f.eaten && !f.spoiled);
         }
         this.time += dt;
     }
@@ -150,8 +175,7 @@ export class World {
                     if (food.eaten) continue;
                     if (Math.hypot(food.x - mouth.x, food.y - mouth.y) > reach + food.size) continue;
                     food.eaten = true;
-                    swimmer.meals++;
-                    swimmer.hunger = Math.max(0, swimmer.hunger - 0.5);
+                    swimmer.feed(food.energy);
                     // Eating is the reward signal: dopamine strengthens
                     // whatever pathway was active when the food went in.
                     swimmer.controller.reward?.(1);

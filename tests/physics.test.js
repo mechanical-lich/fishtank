@@ -38,15 +38,51 @@ export function thereIsAnInflationThatHovers() {
     const tank = openTank();
     const tissueDensity = 1.04;
     const bladderCapacity = 0.08;
-    // Displacement must equal density: 1 + inflation * capacity === tissueDensity.
-    const neutral = (tissueDensity - 1) / bladderCapacity;
 
-    const body = makeBody({ y: 150, tissueDensity, bladderCapacity });
+    // The water is stratified, so the setting that hovers depends on the depth
+    // it is hovering at: displacement must match density *there*.
+    const depth = 150;
+    const water = tank.densityAt(depth);
+    const neutral = (tissueDensity / water - 1) / bladderCapacity;
+
+    const body = makeBody({ y: depth, tissueDensity, bladderCapacity });
     body.inflation = neutral;
     drive(body, tank, {}, 3);
 
-    assert.ok(Math.abs(body.y - 150) < 1, `should have hovered, drifted ${body.y - 150}`);
+    assert.ok(Math.abs(body.y - depth) < 1, `should have hovered, drifted ${body.y - depth}`);
     assert.ok(Math.abs(body.vy) < 0.5, `should be at rest vertically, vy=${body.vy}`);
+}
+
+export function aBladderSettingPicksADepthToHoverAt() {
+    // The point of a stratified column: trim decides *where* a fish sits, and
+    // it is pushed back toward that depth from either side.
+    const tank = openTank({ stratification: 0.08 });
+    const settle = (startY) => {
+        const body = makeBody({ y: startY, tissueDensity: 1.03, bladderCapacity: 0.08 });
+        body.inflation = 0.5;
+        drive(body, tank, {}, 90);
+        return body.y;
+    };
+
+    const fromAbove = settle(120);
+    const fromBelow = settle(380);
+    assert.ok(Math.abs(fromAbove - fromBelow) < 40,
+        `should settle at the same depth from either side: ${fromAbove} vs ${fromBelow}`);
+}
+
+export function aUniformColumnIsTheDefault() {
+    // No gradient unless a tank asks for one, so nothing holds a fish at a
+    // depth for free and both the surface and the bed stay reachable.
+    const tank = openTank();
+    assert.strictEqual(tank.stratification, 0);
+    assert.strictEqual(tank.densityAt(10), tank.densityAt(tank.height - 10));
+}
+
+export function aStratifiedColumnIsDenserWithDepth() {
+    const tank = openTank({ stratification: 0.08 });
+    assert.ok(tank.densityAt(tank.height * 0.9) > tank.densityAt(tank.height * 0.1));
+    assert.ok(Math.abs(tank.densityAt(tank.height / 2) - tank.density) < 1e-9,
+        'the middle of the column is the nominal density');
 }
 
 export function anIdleBladderHoldsItsTrim() {
@@ -150,9 +186,10 @@ export function headingStaysNormalized() {
 
 export function aSinkingFishLandsOnTheFloorInsteadOfThroughIt() {
     // Starting near the bed, because a horizontal fish presents its whole flank
-    // to the water and genuinely does sink slowly.
+    // to the water and genuinely does sink slowly. Dense enough to beat the
+    // heavier water down there, since the column is stratified.
     const tank = openTank();
-    const body = makeBody({ x: 300, y: tank.height - 80 });
+    const body = makeBody({ x: 300, y: tank.height - 80, tissueDensity: 1.2 });
     drive(body, tank, { [SINK]: 1 }, 30);
 
     assert.ok(!tank.isSolidAt(body.x, body.y), 'fish ended up inside the ground');

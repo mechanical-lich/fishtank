@@ -153,8 +153,19 @@ motion comes from three forces arguing with each other:
   than a deep-bodied one. The sprite is the source of truth for both: its pixel
   count is the volume, its bounding box gives the areas presented to the water.
 
-The tank's gravity, water density, viscosity and current are all configurable, and
-the demo page changes them live.
+The water column is **stratified**: slightly thinner at the surface, denser at
+the bed. That turns a swim bladder into a depth control rather than a knife
+edge — a trim setting picks the depth where weight and lift balance, and either
+side of it the water pushes the fish back toward it. Without the gradient,
+neutral buoyancy is neutral *everywhere*, so a fish nudged by a tail-flick
+drifts until it parks against the surface or the floor; measured, that was ten
+of twelve fish pinned at an extreme and starving there. The gradient is sized so
+the column stays navigable — about the density range a typical fish can cover
+between an empty bladder and a full one — because any steeper and the middle of
+the tank becomes a trap that no fish can leave.
+
+The tank's gravity, water density, stratification, viscosity and current are all
+configurable, and the demo page changes them live.
 
 Stepping is on a fixed 1/60s timestep with an accumulator, so the simulation
 behaves identically at 60fps, 144fps, or while a slow tab catches up.
@@ -290,6 +301,18 @@ thickness is strength, colour is sign, and dashes mean the connection can learn.
 Drive the senses by hand, step or run the brain, inject dopamine or serotonin,
 and tap a neuron to see its inputs with each learned weight against its DNA
 baseline, so drift is visible.
+
+### Energy
+
+Eating pays, living costs. A fish burns energy just existing — scaled by
+volume^0.75, the metabolic scaling real animals show, so bulk is cheap to
+maintain but expensive to accelerate — and burns more the harder it drives its
+tail. Roughly six minutes of life idling, three swimming, and one flake is worth
+about a quarter of a fish.
+
+`hunger` is no longer a clock: it is how empty the fish is, so the drive that
+feeds the attention lobe is one the fish's own behaviour changes. Nothing dies
+yet — this is the first half of a selection loop, not the whole thing.
 
 ### Food
 

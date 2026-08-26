@@ -123,7 +123,7 @@ function look(self, world, range) {
     const found = [];
 
     for (const food of world.food) {
-        if (food.eaten) continue;
+        if (food.eaten || food.spoiled) continue;
         const dx = food.x - self.body.x;
         const dy = food.y - self.body.y;
         const distance = Math.hypot(dx, dy);
@@ -189,7 +189,12 @@ function feelTerrain(self, tank, range) {
     };
 }
 
-/** Step along a direction until something solid or the glass stops us. */
+/**
+ * Step along a direction until something solid or the glass stops us.
+ *
+ * The water surface and the tank floor count: to a fish they are as real a
+ * boundary as rock, and they are what it needs to feel in order to stay off.
+ */
 function castRay(tank, x, y, dx, dy, reach) {
     const steps = 8;
     for (let i = 1; i <= steps; i++) {

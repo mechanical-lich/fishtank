@@ -209,6 +209,9 @@ export class TankRenderer {
 
         for (const food of world.food) {
             if (food.eaten) continue;
+            // Rotting flakes fade out, so a tank full of stale food reads as
+            // stale rather than just crowded.
+            ctx.globalAlpha = 0.25 + food.freshness * 0.75;
             const screen = camera.worldToScreen(food.x, food.y, viewport);
             const size = Math.max(pixel, Math.round(food.size * camera.zoom));
             if (screen.x < -size || screen.x > viewport.width + size) continue;
@@ -222,6 +225,7 @@ export class TankRenderer {
             ctx.fillStyle = rgb(food.color);
             ctx.fillRect(x, y, size, size);
         }
+        ctx.globalAlpha = 1;
     }
 
     #drawSwimmer(swimmer, camera) {
@@ -239,6 +243,10 @@ export class TankRenderer {
         const heading = swimmer.body.heading;
 
         ctx.save();
+        // A starving fish washes out. Cheap, but it makes the state of the
+        // whole tank readable at a glance without selecting anything.
+        const condition = swimmer.condition ?? 1;
+        if (condition < 0.5) ctx.globalAlpha = 0.45 + condition;
         ctx.translate(screen.x, screen.y);
 
         // Sprites are drawn nose-left. Swimming right mirrors rather than
@@ -252,6 +260,7 @@ export class TankRenderer {
 
         ctx.drawImage(sprite, -width / 2, -height / 2, width, height);
         ctx.restore();
+        ctx.globalAlpha = 1;
     }
 
     #drawFollowRing(swimmer, camera) {

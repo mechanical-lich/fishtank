@@ -6,6 +6,23 @@
 export const FLAKE = 'food';
 export const MEAT = 'meat';
 
+/** Energy in a flake, per unit of its size. */
+const ENERGY_PER_SIZE = 9;
+
+/**
+ * How long a flake lasts before it is gone, in seconds.
+ *
+ * Long enough to sink, settle and sit on the bottom for a while, so bottom
+ * feeding is a real strategy; short enough that uneaten food does not pile up
+ * forever. Without this the tank silently accumulates thousands of flakes
+ * nobody will ever eat — measured at over a thousand left from thirteen hundred
+ * dropped — which is both clutter and a slow leak of frame time.
+ */
+export const FOOD_LIFESPAN = 150;
+
+/** The share of its life over which a flake visibly rots away. */
+const SPOILING_FRACTION = 0.25;
+
 /**
  * How fast a flake settles through still water, in world units per second.
  *
@@ -21,15 +38,33 @@ export class Food {
      * @param {{x: number, y: number, kind?: string, size?: number,
      *          energy?: number, color?: number[]}} options
      */
-    constructor({ x, y, kind = FLAKE, size = 3, energy = 1, color = null }) {
+    constructor({ x, y, kind = FLAKE, size = 3, energy = null, color = null }) {
         this.x = x;
         this.y = y;
         this.kind = kind;
         this.size = size;
-        this.energy = energy;
+        // A bigger flake feeds a fish for longer. The scale is set so one
+        // ordinary flake is worth roughly half a minute of resting life to a
+        // mid-sized fish — enough to be worth crossing the tank for, not so
+        // much that one mouthful settles the day.
+        this.energy = energy ?? size * ENERGY_PER_SIZE;
         this.color = color ?? (kind === MEAT ? [188, 82, 74] : [226, 162, 74]);
         this.settled = false;
         this.eaten = false;
+
+        /** Seconds since it hit the water. */
+        this.age = 0;
+        this.lifespan = FOOD_LIFESPAN;
+    }
+
+    /** Past its life: nothing eats it now, and the world clears it away. */
+    get spoiled() { return this.age >= this.lifespan; }
+
+    /** 1 while fresh, falling to 0 as it rots. Drives how it is drawn. */
+    get freshness() {
+        const spoilingAt = this.lifespan * (1 - SPOILING_FRACTION);
+        if (this.age <= spoilingAt) return 1;
+        return Math.max(0, 1 - (this.age - spoilingAt) / (this.lifespan - spoilingAt));
     }
 
     get isFood() { return this.kind === FLAKE; }
@@ -38,6 +73,7 @@ export class Food {
     /** Drift and sink. Food has no engine, so this is not worth a rigid body. */
     step(tank, dt) {
         if (this.eaten) return;
+        this.age += dt;
 
         this.x += tank.current.x * dt;
         this.y += (tank.current.y + SINK_SPEED) * dt;

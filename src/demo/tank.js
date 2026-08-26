@@ -147,6 +147,12 @@ function updateBrainPreview() {
         : state.followed.fish.id;
 }
 
+/** A little text gauge, so condition reads at a glance. */
+function bar(fraction, width = 10) {
+    const filled = Math.round(Math.min(1, Math.max(0, fraction)) * width);
+    return `[${'#'.repeat(filled)}${'.'.repeat(width - filled)}]`;
+}
+
 /** The actions a fish is currently taking, strongest first. */
 function describeActions(actions) {
     return Object.entries(actions ?? {})
@@ -157,17 +163,26 @@ function describeActions(actions) {
         .join(' ');
 }
 
+/** Share of the tank that is not running on empty. */
+function wellFed(world) {
+    if (world.swimmers.length === 0) return 0;
+    const ok = world.swimmers.filter((s) => s.condition > 0.25).length;
+    return Math.round((ok / world.swimmers.length) * 100);
+}
+
 function updateReadout() {
     const { world } = state;
     const lines = [
-        `${world.swimmers.length} fish   ${world.food.length} food   ${state.fps.toFixed(0)} fps`,
+        `${world.swimmers.length} fish   ${world.food.length} food   ${state.fps.toFixed(0)} fps` +
+        `   fed ${wellFed(world)}%`,
         `tank ${world.tank.widthTiles}×${world.tank.heightTiles} tiles   ${camera.zoom.toFixed(2)}×`,
     ];
 
     if (state.followed) {
-        const { fish, body, controller, meals } = state.followed;
+        const { fish, body, controller, meals, condition, energy, capacity } = state.followed;
         lines.push(
             `following ${fish.id}`,
+            `  energy ${bar(condition)} ${energy.toFixed(0)}/${capacity.toFixed(0)}`,
             `  speed ${body.speed.toFixed(1)}  bladder ${(body.inflation * 100).toFixed(0)}%`,
             `  ${controller.target ? 'chasing food' : 'roaming'}   meals ${meals}`,
             `  doing: ${describeActions(state.followed.actions) || 'coasting'}`,

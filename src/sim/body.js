@@ -14,10 +14,10 @@ const TAU = Math.PI * 2;
  * rises nor sinks. Clamped, because a fish whose flesh is too dense for its
  * bladder simply cannot reach neutral and has to swim to stay up.
  */
-export function neutralInflation(physical, physiology) {
+export function neutralInflation(physical, physiology, waterDensity = 1) {
     const { bladderCapacity, tissueDensity } = physiology;
     if (!(bladderCapacity > 0)) return 0;
-    return Math.min(1, Math.max(0, (tissueDensity - 1) / bladderCapacity));
+    return Math.min(1, Math.max(0, (tissueDensity / waterDensity - 1) / bladderCapacity));
 }
 
 /** Shortest signed angle from a to b, in (-PI, PI]. */
@@ -33,7 +33,7 @@ export class SwimBody {
      * @param {{x: number, y: number, heading?: number, physical: object,
      *          physiology: object}} options
      */
-    constructor({ x, y, heading = 0, physical, physiology }) {
+    constructor({ x, y, heading = 0, physical, physiology, waterDensity = 1 }) {
         this.x = x;
         this.y = y;
         this.vx = 0;
@@ -50,7 +50,9 @@ export class SwimBody {
         // that holds it level. Starting everyone at half meant most fish drifted
         // up or down constantly, and a mind trying to aim at something spent all
         // its attention correcting for that drift instead of swimming.
-        this.inflation = neutralInflation(physical, physiology);
+        // Trimmed for the water it is actually sitting in, so a fish starts
+        // hovering where it was put rather than immediately drifting.
+        this.inflation = neutralInflation(physical, physiology, waterDensity);
 
         // Set by applyActions each tick and consumed by step(); a body with no
         // mind driving it simply coasts.
@@ -127,7 +129,9 @@ export class SwimBody {
         const forward = rvx * cos + rvy * sin;
         const lateral = -rvx * sin + rvy * cos;
 
-        const q = 0.5 * tank.density * tank.viscosity;
+        // Everything the water does to the fish uses the density at its depth.
+        const water = tank.densityAt(this.y);
+        const q = 0.5 * water * tank.viscosity;
         const dragForward = -q * forwardDrag * frontalArea * Math.abs(forward) * forward;
         const dragLateral = -q * lateralDrag * lateralArea * Math.abs(lateral) * lateral;
 
@@ -147,8 +151,11 @@ export class SwimBody {
         // Weight pulls down; the water pushes back on whatever the fish
         // displaces. The swim bladder adds displacement without adding mass,
         // which is the whole point of the organ.
+        // A gradient makes this a restoring force rather than a knife edge: the
+        // bladder setting picks the depth where weight and lift balance, and
+        // either side of it the water pushes the fish back toward that depth.
         const displacement = volume * (1 + this.inflation * bladderCapacity);
-        fy += tank.gravity * (mass - tank.density * displacement);
+        fy += tank.gravity * (mass - water * displacement);
 
         return { fx, fy };
     }
