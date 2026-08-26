@@ -11,6 +11,7 @@ import { renderToSprite } from './renderer.js';
 import './body-schema.js'; // registers the body chromosome
 import { decodePhysiology } from './physiology-schema.js';
 import { decodeInstinct } from './instinct-schema.js';
+import './brain-schema.js'; // registers the brain chromosome
 
 /**
  * Turn the rendered body plus its organs into the numbers the physics needs.

@@ -6,9 +6,16 @@ import '../src/fish/fish.js'; // registers every chromosome a fish has
 export { randomGenome, RNG };
 
 /** A genome whose every gene value is the same constant in [0, 1]. */
-export function uniformGenome(v) {
+export function uniformGenome(v, seed = 1) {
+    const rng = new RNG(seed);
     const data = {};
     for (const [name, schema] of Object.entries(schemas())) {
+        // A structural chromosome has no dials to set uniformly; take its
+        // starting structure instead.
+        if (schema.structural) {
+            data[name] = schema.random(rng);
+            continue;
+        }
         const genes = {};
         for (const [gene, spec] of Object.entries(schema.genes)) {
             genes[gene] = new Array(spec.count ?? 1).fill(v);

@@ -6,8 +6,15 @@
 export const FLAKE = 'food';
 export const MEAT = 'meat';
 
-/** How fast a flake settles through still water, in world units per second. */
-const SINK_SPEED = 14;
+/**
+ * How fast a flake settles through still water, in world units per second.
+ *
+ * Far below swimming speed on purpose. At 14 a flake fell about as fast as a
+ * fish could swim, so an approach became a chase the fish could not win —
+ * measured at a 4% success rate from a ring of starting angles. A flake should
+ * hang in the water long enough to be worth crossing the tank for.
+ */
+const SINK_SPEED = 2.5;
 
 export class Food {
     /**

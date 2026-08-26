@@ -14,8 +14,8 @@ const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 /** How far a fish can see, as a multiple of its own length. */
 const SIGHT_RANGE = 7;
 
-/** How many objects the eyes report, nearest first. */
-const MAX_SEEN = 4;
+/** How many objects the eyes report, nearest first: one per attention slot. */
+export const ATTENTION_SLOTS = 5;
 
 /**
  * @param {import('./world.js').Swimmer} self
@@ -23,12 +23,14 @@ const MAX_SEEN = 4;
  * @returns {{inputs: Record<string, number>, seen: object[], nearestFood: object|null,
  *            blocked: object, range: number}}
  */
-export function sense(self, world) {
+export function sense(self, world, focusSlot = null) {
     const range = self.body.physical.length * SIGHT_RANGE;
     const inputs = {};
 
     const seen = look(self, world, range);
     for (let i = 0; i < seen.length; i++) describeObject(inputs, i, seen[i], range);
+    // Slots beyond what is visible are simply not written. Every neuron clears
+    // its own external input each tick, so an empty slot reads as zero.
 
     const blocked = feelTerrain(self, world.tank, range);
     inputs.blocked_front = blocked.front;
@@ -44,7 +46,76 @@ export function sense(self, world) {
 
     const nearestFood = seen.find((o) => o.isFood || o.isMeat) ?? null;
 
-    return { inputs, seen, nearestFood, blocked, range };
+    // Attention slots carry no direction, so spatial relations exist only for
+    // the one object the fish is attending to. Without this a brain would know
+    // food was nearby and how close, with no way to work out which way to turn.
+    //
+    // Which slot that is comes from the brain's own focus lobe, decided on the
+    // previous tick — a brain cannot attend to something it has not yet seen,
+    // so a one-tick lag is inherent. A mind with no focus lobe (the hard-coded
+    // pilot) passes null and simply gets the nearest thing.
+    const focus = (focusSlot !== null && seen[focusSlot]) ? seen[focusSlot] : (seen[0] ?? null);
+    describeFocus(inputs, focus, self, range, world);
+
+    inputs.hunger = self.hunger ?? 0;
+
+    return { inputs, seen, nearestFood, focus, blocked, range };
+}
+
+/**
+ * Relational predicates about the one object in focus, in the fish's own frame.
+ * With no focus every `it_*` input is simply absent, and the neurons that would
+ * have received them auto-clear when their external input is consumed.
+ */
+function describeFocus(inputs, focus, self, range, world) {
+    if (!focus) return;
+
+    const heading = self.body.heading;
+    const hx = Math.cos(heading);
+    const hy = Math.sin(heading);
+    const spread = Math.max(1, focus.distance);
+    // Unit vector from the fish to the thing it is attending to.
+    const tx = focus.dx / spread;
+    const ty = focus.dy / spread;
+
+    inputs.it_is_fish = focus.isFish ? 1 : 0;
+    inputs.it_is_food = focus.isFood ? 1 : 0;
+    inputs.it_is_meat = focus.isMeat ? 1 : 0;
+    inputs.it_is_plant = focus.isPlant ? 1 : 0;
+
+    // All four are in the fish's own frame, and proportional rather than flags.
+    //
+    // World-space versions do not work: tilting does not change where the food
+    // is, so "it is below me" stays true no matter how the fish aims, and it
+    // latches on tilt_down forever — thrusting never wins again and the fish
+    // sinks while it stares. Measured against the fish's heading these go to
+    // zero the moment it is pointed at the target, which closes the loop and
+    // hands the decision back to swimming.
+    const forward = tx * hx + ty * hy;      // 1 when dead ahead
+    const offAxis = hx * ty - hy * tx;      // >0 when the nose must come down
+
+    inputs.it_is_in_front_of_me = clamp01(forward);
+    inputs.it_is_behind_me = clamp01(-forward);
+    inputs.it_is_above_me = clamp01(-offAxis);
+    inputs.it_is_below_me = clamp01(offAxis);
+    // Measured from the mouth against the same reach the world uses to settle
+    // eating. When this was a generous radius from the fish's centre instead,
+    // it read true on 95% of the ticks the fish could not actually reach
+    // anything — so brains sat chewing on empty water rather than swimming.
+    inputs.it_is_in_range = withinMouthReach(focus, self) ? 1 : 0;
+    inputs.it_distance = clamp01(1 - focus.distance / range);
+
+    const mySize = self.fish?.area ?? 0;
+    const itsSize = focus.isFish ? (focus.ref.fish?.area ?? 0) : 0;
+    inputs.it_is_bigger_than_me = itsSize > mySize * 1.2 ? 1 : 0;
+}
+
+/** Exactly the test World uses when it settles what a mouth can reach. */
+function withinMouthReach(focus, self) {
+    const mouth = self.body.mouth;
+    const reach = self.body.physical.length * 0.45;
+    const size = focus.ref?.size ?? 0;
+    return Math.hypot(focus.ref.x - mouth.x, focus.ref.y - mouth.y) <= reach + size;
 }
 
 /** Everything within sight, nearest first. */
@@ -84,7 +155,7 @@ function look(self, world, range) {
     }
 
     found.sort((a, b) => a.distance - b.distance);
-    return found.slice(0, MAX_SEEN);
+    return found.slice(0, ATTENTION_SLOTS);
 }
 
 function describeObject(inputs, i, object, range) {

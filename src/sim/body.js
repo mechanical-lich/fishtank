@@ -9,6 +9,17 @@
 
 const TAU = Math.PI * 2;
 
+/**
+ * The bladder setting at which displacement matches mass, so the fish neither
+ * rises nor sinks. Clamped, because a fish whose flesh is too dense for its
+ * bladder simply cannot reach neutral and has to swim to stay up.
+ */
+export function neutralInflation(physical, physiology) {
+    const { bladderCapacity, tissueDensity } = physiology;
+    if (!(bladderCapacity > 0)) return 0;
+    return Math.min(1, Math.max(0, (tissueDensity - 1) / bladderCapacity));
+}
+
 /** Shortest signed angle from a to b, in (-PI, PI]. */
 export function angleDelta(a, b) {
     let d = (b - a) % TAU;
@@ -32,8 +43,14 @@ export class SwimBody {
         this.physical = physical;
         this.physiology = physiology;
 
-        // How full the swim bladder is, 0 to 1. Starts neutral-ish.
-        this.inflation = 0.5;
+        // How full the swim bladder is, 0 to 1.
+        //
+        // Starts trimmed for neutral buoyancy where the fish can manage it: a
+        // fish that has been sitting in the water has already found the setting
+        // that holds it level. Starting everyone at half meant most fish drifted
+        // up or down constantly, and a mind trying to aim at something spent all
+        // its attention correcting for that drift instead of swimming.
+        this.inflation = neutralInflation(physical, physiology);
 
         // Set by applyActions each tick and consumed by step(); a body with no
         // mind driving it simply coasts.

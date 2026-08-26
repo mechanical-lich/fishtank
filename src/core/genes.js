@@ -17,6 +17,19 @@ const registry = {};
  */
 export function defineChromosome(name, schema) {
     if (registry[name]) throw new Error(`chromosome "${name}" already defined`);
+
+    // A structural chromosome carries its own strategies instead of a gene map
+    // — its data is a structure that grows and shrinks, not a fixed set of dials.
+    if (schema.structural) {
+        for (const required of ['random', 'crossoverData', 'mutateData']) {
+            if (typeof schema[required] !== 'function') {
+                throw new Error(`structural chromosome "${name}" needs a ${required}() strategy`);
+            }
+        }
+        registry[name] = schema;
+        return schema;
+    }
+
     for (const [gene, spec] of Object.entries(schema.genes)) {
         if (spec.count !== undefined && (!Number.isInteger(spec.count) || spec.count < 1)) {
             throw new Error(`${name}.${gene}: count must be a positive integer`);

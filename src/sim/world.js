@@ -12,11 +12,15 @@ import { Tank } from '../tank/tank.js';
 import { Fish } from '../fish/fish.js';
 import { SwimBody } from './body.js';
 import { Pilot } from './pilot.js';
+import { BrainPilot } from './brain-pilot.js';
 import { sense } from './senses.js';
 import { applyActions, EAT, BITE } from './actions.js';
 import { Food, FLAKE } from './food.js';
 
 export const FIXED_STEP = 1 / 60;
+
+/** How fast an unfed fish gets hungry, per second. */
+const HUNGER_RATE = 1 / 90;
 const MAX_CATCHUP = 5; // steps per frame, so a slow tab cannot spiral
 
 /** One fish, its physics, and whatever is steering it. */
@@ -27,6 +31,13 @@ export class Swimmer {
         this.controller = controller;
         this.actions = {};
         this.meals = 0;
+
+        /**
+         * How hungry it is, 0 to 1. Rises with time and drops when it eats.
+         * A placeholder for the digestive system, but enough to give the brain
+         * a drive to act on and a reason for food to matter.
+         */
+        this.hunger = 0.5;
     }
 
     get x() { return this.body.x; }
@@ -37,7 +48,9 @@ export class Swimmer {
 
     /** Sense, decide, act. */
     step(world, dt) {
-        const senses = sense(this, world);
+        this.hunger = Math.min(1, this.hunger + dt * HUNGER_RATE);
+        // The mind's attention, decided last tick, chooses what 'it' refers to.
+        const senses = sense(this, world, this.controller.focusSlot ?? null);
         this.actions = this.controller.decide(senses, this, world.tank, dt);
         applyActions(this.body, this.actions, dt);
         this.body.step(world.tank, dt);
@@ -48,8 +61,10 @@ export class World {
     /**
      * @param {{tank?: object, seed?: number|string, population?: number}} options
      */
-    constructor({ tank = {}, seed = 1, population = 18 } = {}) {
+    constructor({ tank = {}, seed = 1, population = 18, minds = 'brain' } = {}) {
         this.seed = seed;
+        /** 'brain' grows a neural mind from DNA; 'pilot' uses the hard-coded one. */
+        this.minds = minds;
         this.rng = new RNG(seed);
         this.tank = new Tank({ seed: this.rng.int(1, 1e9), ...tank });
 
@@ -81,7 +96,10 @@ export class World {
             physiology: fish.physiology,
         });
 
-        const swimmer = new Swimmer(fish, body, new Pilot(fish, this.rng.fork()));
+        const controller = this.minds === 'pilot'
+            ? new Pilot(fish, this.rng.fork())
+            : new BrainPilot(fish, this.rng.fork());
+        const swimmer = new Swimmer(fish, body, controller);
         this.swimmers.push(swimmer);
         return swimmer;
     }
@@ -133,6 +151,10 @@ export class World {
                     if (Math.hypot(food.x - mouth.x, food.y - mouth.y) > reach + food.size) continue;
                     food.eaten = true;
                     swimmer.meals++;
+                    swimmer.hunger = Math.max(0, swimmer.hunger - 0.5);
+                    // Eating is the reward signal: dopamine strengthens
+                    // whatever pathway was active when the food went in.
+                    swimmer.controller.reward?.(1);
                     break; // one mouthful at a time
                 }
             }

@@ -17,7 +17,8 @@ Then open <http://localhost:8123>. (Any static server works; ES modules just nee
 to be served over http rather than opened as `file://`.)
 
 - `index.html` — the aquarium.
-- `hatchery.html` — the Phase 1 body gallery: inspect genes, breed fish, paste DNA.
+- `lab.html` — the fish lab: edit a fish's genes and watch its brain think.
+- `hatchery.html` — the body gallery: inspect genes, breed fish, paste DNA.
 
 ```bash
 npm test
@@ -36,10 +37,11 @@ node tools/ascii-preview.js 6 42
 - **The tank.** Done. Tile terrain, water physics, side-scrolling view.
 - **Actions, senses and food.** Done. The action and sense vocabularies from
   `docs/fish_actions.md` and `docs/fish_senses.md`, tap-to-feed, and foraging.
-- **Next — real brains.** See `docs/phase2-plan.md`. Everything a brain needs is
-  in place: it consumes the sense inputs and emits the actions. **There is no
-  neural network anywhere yet** — `sim/pilot.js` is hard-coded if/else logic
-  wearing the same interface a brain will.
+- **Brains.** Done. The brain-lib engine ported to JS, a `brain` chromosome that
+  crosses and mutates, and fish in the tank running on neural minds grown from
+  their own DNA. The starter brain is deliberately minimal.
+- **Next.** Digestion and energy, so eating has a cost and hunger is real; and
+  selection, so the fish that forage well are the ones that breed.
 
 ## How it fits together
 
@@ -52,7 +54,8 @@ src/core/     generic machinery, knows nothing about fish
 src/fish/
   body-schema.js       the "body" chromosome: what each gene means and its range
   physiology-schema.js the "physiology" chromosome: thrust, swim bladder, agility
-  instinct-schema.js   the "instinct" chromosome: the stand-in for a brain
+  instinct-schema.js   the "instinct" chromosome: instincts for the hard-coded mind
+  brain-schema.js      the "brain" chromosome and the minimal starter brain
   phenotype.js         decode DNA into a body layout in grid pixels
   body-gen.js          rasterize that layout into a grid of palette indices
   palette.js           colour derivation and the sprite palette layout
@@ -63,15 +66,28 @@ src/tank/
   tank.js       tank size, water properties, terrain
   camera.js     pan / zoom / fit / cover, pure geometry
   render.js     draws water, terrain and fish
+src/brain/      the neural engine, a port of critters' brain-lib. Knows nothing
+                about fish; speaks only neurons, lobes and chemicals.
+  neuron.js     activation, thresholds, capacitors, persistence
+  lobe.js       neurons + synapses + winner-takes-all + learning
+  brain.js      lobes, cross-lobe synapses, brain-level chemistry
+  synapse.js    weights, eligibility traces, bounds
+  receptor.js   chemical uptake; modulator.js: dopamine and friends
+  neuroemitter.js  neural activity back into chemicals
+  serialize.js  brain-lib format_version 1 JSON
+  genetics.js   crossover and mutation over brain genes
+  view.js       drawing a brain on a canvas (the one DOM file here)
 src/sim/
   body.js       thrust-based physics for one swimming fish
   actions.js    the action vocabulary from docs/fish_actions.md
   senses.js     the sense inputs from docs/fish_senses.md
-  pilot.js      the hard-coded mind standing in for a brain
+  pilot.js      a hard-coded mind, kept as a competent reference
+  brain-pilot.js  a mind that is an actual brain
   food.js       flakes that sink, drift and get eaten
   world.js      tank + swimmers + food, stepped on a fixed timestep
 src/demo/
   tank.js       the aquarium page
+  lab.js        the fish lab page
   hatchery.js   the body gallery page
 ```
 
@@ -149,7 +165,7 @@ Every fish runs the same loop each tick, and it is deliberately the same shape a
 real brain will slot into:
 
 ```
-senses.js  ->  pilot.js  ->  actions.js  ->  body.js
+senses.js  ->  a mind   ->  actions.js  ->  body.js
  what it       what it        what a fish     what the
  perceives     decides        can do          water does
 ```
@@ -170,12 +186,110 @@ upside down. Flips have a short cooldown so a twitchy mind cannot vibrate.
 `0_is_food`, `0_distance`, `blocked_front`, `bumped_below` and the rest — as a flat
 map ready to feed an attention lobe.
 
-**The pilot** (`sim/pilot.js`) is a hard-coded mind: a small priority ladder that
-gets out of the rock, goes after any food it can see, and otherwise roams and holds
-a comfortable depth. When the brain port lands it replaces this one class and
-nothing on either side of it changes. The `instinct` chromosome that feeds it is
-kept separate from the `physiology` chromosome of organs for the same reason:
-instincts are what a brain supersedes, organs are what it drives.
+**Two minds are available.** `sim/pilot.js` is hard-coded if/else logic — a
+competent forager, kept as a reference and used by tests that need reliable
+behaviour. `sim/brain-pilot.js` runs an actual neural network, and is what fish
+in the tank use by default (`new World({ minds: 'pilot' })` switches back).
+
+### Brains
+
+`src/brain/` is a port of the `brain` package from critters' brain-lib, in the
+same file split, keeping the JSON format — the real `critter_brain.json` loads
+and steps here, which the tests assert.
+
+The port preserves a set of semantics that the Go comments record as hard-won,
+and the tests pin each one: decay is exponential rather than a linear Euler step
+(the linear form diverges outright above `rate*dt == 2`); every rate is per
+second, so learning does not depend on frame rate; a lobe's decay rate is a
+*default* for neurons that set none, not an extra decay stacked on top;
+winner-takes-all resolves *before* eligibility traces, so a rejected neuron
+accumulates nothing; a synapse counts as used when its source fires, not when
+the product is non-zero, or a zero weight could never recover; receptors consume
+from a shared pool in a deterministic order; and update orders are sorted
+topological walks, because unordered iteration changes semantics inside a cycle,
+not merely float rounding.
+
+Neurons rectify at zero unless a negative `min` opts them into signed
+activation. That is what lets them work as logic gates — an AND is two weight-1
+inputs and a bias of -1 — and it is load-bearing, not incidental.
+
+### Nature and nurture
+
+The genome sets the baseline and bounds what learning may do to it:
+
+- A synapse's DNA weight becomes both its runtime weight and its `initWeight`.
+- The per-synapse `plastic` flag gates learning entirely, so a reflex can ship
+  unlearnable. The starter brain's turn-around reflex is exactly that.
+- `minWeight`/`maxWeight` bound how far reward can push a weight from baseline.
+- Inactivity decay pulls unused weights back toward `initWeight` — never toward
+  zero — so an unreinforced habit fades and innate behaviour reasserts itself.
+- Inheritance is **not** Lamarckian: offspring are built from their parents'
+  *genomes*, so a lifetime of learning dies with the individual.
+
+### The starter brain
+
+Five lobes, and deliberately little cleverness in them:
+
+```
+sensory  -> drive -> attention -> focus -> decision
+what the    what     how interesting   what "it"   what to
+eyes see    it wants each slot is       refers to   do about it
+```
+
+**Attention** carries five slots, one per object in sight. Each slot has a
+salience neuron fed by how close the object is and what it is, and the **focus**
+lobe is winner-takes-all over those — whichever slot wins becomes "it", and only
+"it" gets spatial senses. That is why attention has to resolve before a fish can
+steer at all.
+
+**Drives** feed into attention through a soft AND gate per slot: `hungry_food_i`
+is two unit inputs against a bias of -1, so it only speaks up when that slot
+holds food *and* the fish is hungry. That is what lets a drive make one kind of
+object more interesting rather than raising every slot equally, and it is the
+shape mating and fleeing will reuse.
+
+The **decision** lobe is winner-takes-all over actions, wired for exactly one
+behaviour: notice food, aim at it, swim to it, eat it. Avoiding rock, holding a
+depth, hunting, fleeing, hanging back when full — all absent on purpose. Two
+chemical receptors take reward and punishment out of the pool and into the
+modulators, which is what makes the brain able to learn at all.
+
+Because only one action can win at a time, aiming and swimming take turns, and
+the weights are set so each wins when it should: turning beats swimming while
+off target, swimming beats turning once lined up, and eating beats swimming once
+the food is at the mouth — otherwise a fish glides straight through its dinner.
+
+Brains are a **structural** chromosome: the gene data *is* the brain
+description, so it grows and shrinks as evolution adds and removes wiring rather
+than living in fixed `[0,1]` arrays. `core/dna.js` supports that through a
+schema that brings its own crossover, mutation and serialization strategies.
+Crossover merges lobes by name and neurons by id, blending shared scalars and
+coin-picking discrete traits; synapses are keyed by what they connect, so the
+same connection found by both parents is recognised as the same connection.
+
+Selecting a fish in the tank shows its brain live in the corner, drawn by the
+same renderer with neuron names alongside. Tap the panel to expand it over the
+tank for a bigger look, and tap again to shrink it. The **Lab** button hands
+that exact fish to the lab (through session storage, since DNA is far too long
+for a URL).
+
+Names are laid out *outward* from the middle, so the sensory column's labels do
+not land on the decision lobe. How much room they need is solved in pixels
+rather than layout units, because the font has a readable floor and does not
+shrink with the drawing — get that wrong and the names silently clip. When they
+still will not fit, the view falls back to shortened names, and only then to
+none.
+
+### The fish lab
+
+`lab.html` has two tabs onto one genome. **Appearance** is a live sprite preview
+over a slider per gene, editing the raw DNA directly so the preview always shows
+a fish that could actually exist. **Brain** draws the brain on a canvas — lobes
+as boxes, neurons as circles lit by activation, synapses as lines whose
+thickness is strength, colour is sign, and dashes mean the connection can learn.
+Drive the senses by hand, step or run the brain, inject dopamine or serotonin,
+and tap a neuron to see its inputs with each learned weight against its DNA
+baseline, so drift is visible.
 
 ### Food
 

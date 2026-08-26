@@ -118,6 +118,63 @@ export class Chromosome {
     }
 }
 
+/**
+ * A chromosome whose gene data is a structure rather than an array of numbers.
+ *
+ * The body chromosome is a fixed set of dials, which the machinery above
+ * handles generically. A brain is not: its gene data *is* a description of
+ * lobes, neurons and synapses, and it grows and shrinks as evolution adds and
+ * removes them. Rather than pretend that fits in [0,1] arrays, a structural
+ * schema brings its own strategies:
+ *
+ *   {
+ *     structural: true,
+ *     random(rng),                        -> data
+ *     crossoverData(a, b, rng),           -> data
+ *     mutateData(data, rng, rate, strength) -> data
+ *     cloneData(data),                    -> data
+ *     serializeData(data), deserializeData(raw)
+ *   }
+ */
+export class StructuralChromosome {
+    constructor(name, schema, data) {
+        this.name = name;
+        this.schema = schema;
+        this.data = data;
+    }
+
+    static random(name, schema, rng) {
+        return new StructuralChromosome(name, schema, schema.random(rng));
+    }
+
+    clone() {
+        const copy = this.schema.cloneData
+            ? this.schema.cloneData(this.data)
+            : structuredClone(this.data);
+        return new StructuralChromosome(this.name, this.schema, copy);
+    }
+
+    mutate(rng, rate, strength) {
+        this.data = this.schema.mutateData(this.data, rng, rate, strength);
+        return this;
+    }
+
+    static crossover(a, b, rng) {
+        return new StructuralChromosome(a.name, a.schema, a.schema.crossoverData(a.data, b.data, rng));
+    }
+
+    serialize() {
+        return this.schema.serializeData ? this.schema.serializeData(this.data) : this.data;
+    }
+
+    static deserialize(name, schema, raw) {
+        const data = schema.deserializeData ? schema.deserializeData(raw) : raw;
+        return new StructuralChromosome(name, schema, data);
+    }
+}
+
+const isStructural = (schema) => schema?.structural === true;
+
 export class Genome {
     /** @param {Record<string, Chromosome>} chromosomes */
     constructor(chromosomes) {
@@ -131,7 +188,9 @@ export class Genome {
     static random(schemas, rng) {
         const chromosomes = {};
         for (const [name, schema] of Object.entries(schemas)) {
-            chromosomes[name] = Chromosome.random(name, schema, rng);
+            chromosomes[name] = isStructural(schema)
+                ? StructuralChromosome.random(name, schema, rng)
+                : Chromosome.random(name, schema, rng);
         }
         return new Genome(chromosomes);
     }
@@ -161,7 +220,10 @@ export class Genome {
         const chromosomes = {};
         for (const [name, ca] of Object.entries(a.chromosomes)) {
             const cb = b.chromosomes[name];
-            chromosomes[name] = cb ? Chromosome.crossover(ca, cb, rng) : ca.clone();
+            if (!cb) { chromosomes[name] = ca.clone(); continue; }
+            chromosomes[name] = isStructural(ca.schema)
+                ? StructuralChromosome.crossover(ca, cb, rng)
+                : Chromosome.crossover(ca, cb, rng);
         }
         return new Genome(chromosomes);
     }
@@ -175,6 +237,10 @@ export class Genome {
     serialize() {
         const out = {};
         for (const [name, c] of Object.entries(this.chromosomes)) {
+            if (isStructural(c.schema)) {
+                out[name] = c.serialize();
+                continue;
+            }
             const genes = {};
             for (const [gene, values] of Object.entries(c.genes)) {
                 genes[gene] = values.map(quantize);
@@ -201,6 +267,11 @@ export class Genome {
         for (const [name, stored] of Object.entries(data)) {
             const schema = schemas[name];
             if (!schema) throw new Error(`no schema registered for chromosome "${name}"`);
+
+            if (isStructural(schema)) {
+                chromosomes[name] = StructuralChromosome.deserialize(name, schema, stored);
+                continue;
+            }
 
             const genes = {};
             let recognized = 0;

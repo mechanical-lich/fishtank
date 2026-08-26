@@ -67,7 +67,9 @@ export function fishDoNotAllPileIntoTheSameSpot() {
 }
 
 export function fishMostlyHoldTheirPreferredDepth() {
-    const world = simulate(makeWorld(), 60);
+    // Depth-keeping is the hard-coded pilot's doing; the starter brain has no
+    // wiring for it at all, which is the point of leaving it simple.
+    const world = simulate(makeWorld({ minds: 'pilot' }), 60);
     let settled = 0;
 
     for (const swimmer of world.swimmers) {

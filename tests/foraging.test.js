@@ -6,11 +6,18 @@ import { Food, MEAT } from '../src/sim/food.js';
 import { EAT } from '../src/sim/actions.js';
 import { uniformGenome } from './helpers.js';
 
-/** A calm tank with a flat floor, so foraging is not confused by terrain. */
+/**
+ * A calm tank with a flat floor, so foraging is not confused by terrain.
+ *
+ * These exercise the hard-coded pilot, which is the competent forager. The
+ * starter brain is deliberately much simpler; what it can do is covered in
+ * brainpilot.test.js.
+ */
 function feedingTank(overrides = {}) {
     return new World({
         seed: 'feed',
         population: 0,
+        minds: 'pilot',
         tank: {
             widthTiles: 60, heightTiles: 30, tileSize: 16,
             terrain: { waterFraction: 0.9, roughness: 0, rockiness: 0, plantDensity: 0 },
@@ -186,7 +193,8 @@ export function foodSinksAndSettlesOnTheBed() {
     runFor(world, 3);
     assert.ok(food.y > startY, 'food should sink');
 
-    runFor(world, 60);
+    // Flakes drift down slowly on purpose, so this takes a while.
+    runFor(world, 220);
     assert.ok(food.settled, 'food should come to rest on the bottom');
     assert.ok(!world.tank.isSolidAt(food.x, food.y), 'food sank into the ground');
     assert.ok(food.y < world.tank.height, 'food fell out of the tank');
@@ -216,7 +224,7 @@ export function meatIsRecognisedSeparatelyFromFlakes() {
 
 export function foragingFishStayOutOfTheGround() {
     const world = new World({
-        seed: 'rocky', population: 8,
+        seed: 'rocky', population: 8, minds: 'pilot',
         tank: { widthTiles: 60, heightTiles: 32, tileSize: 16 },
     });
     for (let i = 0; i < 10; i++) {
@@ -236,7 +244,7 @@ export function foragingFishStayOutOfTheGround() {
 
 export function droppedFoodEventuallyGetsEaten() {
     const world = new World({
-        seed: 'hungry', population: 10,
+        seed: 'hungry', population: 10, minds: 'pilot',
         tank: { widthTiles: 50, heightTiles: 28, tileSize: 16 },
     });
     for (let i = 0; i < 6; i++) world.dropFood(120 + i * 100, 150);

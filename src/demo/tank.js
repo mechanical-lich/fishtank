@@ -5,6 +5,7 @@ import { World } from '../sim/world.js';
 import { Camera } from '../tank/camera.js';
 import { TankRenderer } from '../tank/render.js';
 import { Fish } from '../fish/fish.js';
+import { drawBrain, fitCanvas } from '../brain/view.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -30,6 +31,10 @@ const ui = {
     densityValue: $('densityValue'),
     current: $('current'),
     currentValue: $('currentValue'),
+    brainPreview: $('brainPreview'),
+    brainPreviewCanvas: $('brainPreviewCanvas'),
+    brainPreviewLabel: $('brainPreviewLabel'),
+    openInLab: $('openInLab'),
 };
 
 const renderer = new TankRenderer(ui.canvas);
@@ -41,6 +46,8 @@ const state = {
     followed: null,
     rng: new RNG(1),
     fps: 0,
+    /** The preview fills the tank when expanded, for a readable look. */
+    brainExpanded: false,
 };
 
 function buildWorld() {
@@ -101,8 +108,43 @@ function frame(now) {
 
     renderer.draw(state.world, camera, { followed: state.followed });
     updateReadout();
+    updateBrainPreview();
 
     requestAnimationFrame(frame);
+}
+
+/**
+ * Show the followed fish's brain, live.
+ *
+ * The same renderer the lab uses, without labels — at this size the neurons
+ * read as a pattern of activity rather than something to inspect, which is
+ * exactly what is wanted while watching a fish swim.
+ */
+function updateBrainPreview() {
+    const brain = state.followed?.controller?.brain;
+
+    if (!brain) {
+        ui.brainPreview.hidden = true;
+        return;
+    }
+    ui.brainPreview.hidden = false;
+
+    const { ctx, width, height } = fitCanvas(ui.brainPreviewCanvas);
+    drawBrain(ctx, brain, {
+        width, height,
+        labels: true,
+        // Names point away from the middle, so the sensory column's labels do
+        // not land on top of the decision lobe in a panel this narrow.
+        labelPlacement: 'outward',
+        minFont: state.brainExpanded ? 10 : 7,
+        background: '#0a1826',
+        minRadius: 2.5,
+    });
+
+    const decision = state.followed.controller.decision;
+    ui.brainPreviewLabel.textContent = decision
+        ? `${decision.neuron} ${decision.intensity.toFixed(2)}`
+        : state.followed.fish.id;
 }
 
 /** The actions a fish is currently taking, strongest first. */
@@ -341,6 +383,22 @@ function applyScreenDefaults() {
 }
 
 // A handle on the running tank, for poking at it from the browser console.
+ui.brainPreviewCanvas.addEventListener('click', () => {
+    state.brainExpanded = !state.brainExpanded;
+    ui.brainPreview.classList.toggle('expanded', state.brainExpanded);
+});
+
+ui.openInLab.addEventListener('click', () => {
+    if (!state.followed) return;
+    // DNA is far too long for a URL, so hand it over through session storage.
+    try {
+        sessionStorage.setItem('fishtank.lab.dna', state.followed.fish.dna);
+    } catch {
+        // Private browsing and the like; the lab will just open a random fish.
+    }
+    window.location.href = 'lab.html';
+});
+
 globalThis.fishtank = { state, camera, renderer };
 
 applyScreenDefaults();
