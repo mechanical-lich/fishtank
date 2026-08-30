@@ -1,0 +1,19 @@
+Evolving: 4 tanks x 25 simulated minutes, 24 fish, feeding 10 flakes every 6s
+
+inherited (offspring take after their parents)
+
+INHERITED
+  gen    n   forage/min     sd    lifespan   children
+    0   96       1.220  1.463      570s     1.36
+    1   43       1.247  1.910      556s     1.67
+    2   33       1.201  1.841      579s     1.48
+    3   29       0.920  1.149      513s     1.48
+    4   24       0.614  0.930      532s     1.00
+    5   20       0.862  1.387      400s     1.20
+    6   15       0.963  2.173      331s     0.87
+    7    7       1.692  2.019      292s     1.00   (thin)
+    8    6       0.972  0.631      208s     1.00   (thin)
+    9    3       0.423  0.169      164s     0.33   (thin)
+  extinctions: 0/4 tanks
+
+Done in 107.2s wall clock.

@@ -1,0 +1,25 @@
+===== MOUTH_RATE = 0.008 =====
+INHERITED
+  gen    n   forage/min     sd    lifespan   children
+    0   96       0.316  0.917      655s     0.80
+    1   33       0.287  0.426      662s     0.39
+    2   11       0.134  0.133      739s     0.55
+    3    4       0.549  0.461      650s     0.75   (thin)
+    4    1       0.189  0.000      636s     1.00   (thin)
+    5    1       0.625  0.000      576s     0.00   (thin)
+  extinctions: 0/4 tanks
+===== MOUTH_RATE = 0 =====
+INHERITED
+  gen    n   forage/min     sd    lifespan   children
+    0   96       0.325  0.968      668s     0.82
+    1   30       0.258  0.345      670s     0.57
+    2   12       0.218  0.321      570s     0.58
+    3    6       0.325  0.514      671s     0.83   (thin)
+    4    3       0.404  0.514      668s     0.67   (thin)
+    5    2       0.133  0.056      547s     1.00   (thin)
+    6    1       0.798  0.000      827s     2.00   (thin)
+    7    2       0.488  0.385      703s     1.00   (thin)
+    8    1       2.576  0.000      722s     1.00   (thin)
+    9    1       0.666  0.000      360s     1.00   (thin)
+   10    1       0.000  0.000      310s     0.00   (thin)
+  extinctions: 0/4 tanks

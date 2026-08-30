@@ -40,7 +40,21 @@ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const amount = (actions, name) => clamp(actions[name] ?? 0, 0, 1);
 
 /** Fish cannot tilt past this far from horizontal, so they never swim inverted. */
-export const MAX_PITCH = 1.2; // radians, a little over 68 degrees
+/**
+ * How close to vertical a fish can aim. Real fish point straight up and down,
+ * and this used to sit at 1.2 (69 degrees), which left a 21-degree cone above
+ * and below that a fish physically could not swim into — food directly
+ * overhead was unreachable by tail alone.
+ *
+ * Not pi/2, though. Heading is one angle, split into a facing and a pitch by
+ * the sign of its cosine; at exactly vertical that cosine is zero and the
+ * facing flips on floating-point noise, so the sprite would mirror at random
+ * and `flip` would fire against a direction that keeps changing. At 1.5 the
+ * cosine is still 0.07 — a clear sign, no flicker — and the fish is within
+ * four degrees of vertical, which is straight up for every purpose that
+ * matters here.
+ */
+export const MAX_PITCH = 1.5; // radians, within 4 degrees of vertical
 
 /** Backing up is much weaker than swimming forward; fins are not built for it. */
 const BACKWARD_EFFICIENCY = 0.35;

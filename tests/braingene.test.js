@@ -1,4 +1,5 @@
 import assert from 'node:assert';
+import { World } from '../src/sim/world.js';
 import { RNG } from '../src/core/rng.js';
 import { Genome } from '../src/core/dna.js';
 import { randomGenome, genomeFrom } from '../src/core/genes.js';
@@ -7,19 +8,20 @@ import {
     crossoverBrainGene, mutateBrainGene, describeBrainGene, allSynapses, synapseKey,
 } from '../src/brain/genetics.js';
 import {
-    starterBrainGene, expressBrain, readFocusSlot,
-    SENSORY, DRIVE, ATTENTION, FOCUS, DECISION,
+    starterBrainGene, expressBrain, readFocusSlot, tieAttentionSlots, ATTENTION_SLOTS,
+    SENSORY, DRIVE, ATTENTION, FOCUS, BUOYANCY, DECISION_LOBES, decisionOutput, lobeOfDecision,
 } from '../src/fish/brain-schema.js';
 import { Fish } from '../src/fish/fish.js';
 
 const gene = () => starterBrainGene();
 
 export function theStarterBrainIsDeliberatelySmall() {
-    // Barely competent: notice food, swim at it, eat it. The five lobes are
+    // Barely competent: notice food, swim at it, eat it. The lobes are
     // scaffolding for what comes later, not cleverness in themselves — most of
     // the wiring is the five identical attention slots.
     const shape = describeBrainGene(gene());
-    assert.strictEqual(shape.lobes, 5, 'sensory, drive, attention, focus, decision');
+    assert.strictEqual(shape.lobes, 4 + DECISION_LOBES.length,
+        'sensory, drive, attention, focus, and one lobe per actuator');
     assert.ok(shape.synapses <= 60, `starter brain should stay small, has ${shape.synapses} synapses`);
     assert.ok(shape.plastic >= 1, 'and at least some of it should be able to learn');
 }
@@ -35,7 +37,7 @@ export function theStarterBrainExpressesAndSteps() {
     brain.setInput(SENSORY, 'it_is_in_front_of_me', 1);
     brain.step(0.1);
 
-    assert.ok(brain.getOutput(DECISION, 'move_forward') > 0, 'food ahead should mean swim');
+    assert.ok(decisionOutput(brain, 'move_forward') > 0, 'food ahead should mean swim');
 }
 
 export function attentionPrefersFoodWhenHungry() {
@@ -84,7 +86,7 @@ export function foodAtTheMouthMeansEat() {
         brain.step(0.1);
     }
     // Eating has to out-argue swimming, or a fish glides through its meal.
-    assert.ok(brain.getOutput(DECISION, 'eat') > brain.getOutput(DECISION, 'move_forward'),
+    assert.ok(decisionOutput(brain, 'eat') > decisionOutput(brain, 'move_forward'),
         'eat should win once the food is at the mouth');
 }
 
@@ -95,7 +97,7 @@ export function somethingBehindMeansTurnAround() {
         brain.setInput(SENSORY, 'it_is_behind_me', 1);
         brain.step(0.1);
     }
-    assert.ok(brain.getOutput(DECISION, 'flip') > brain.getOutput(DECISION, 'move_forward'),
+    assert.ok(decisionOutput(brain, 'flip') > decisionOutput(brain, 'move_forward'),
         'a fish should turn around rather than swim away from food behind it');
 }
 
@@ -103,18 +105,51 @@ export function theStarterBrainDecidesToEatWhatReachesItsMouth() {
     const brain = brainFromJson(gene());
     brain.setInput(SENSORY, 'it_is_in_range', 1);
     brain.step(0.1);
-    assert.ok(brain.getOutput(DECISION, 'eat') > 0);
+    assert.ok(decisionOutput(brain, 'eat') > 0);
 }
 
-export function theDecisionLobeOnlyEverPicksOneAction() {
+/**
+ * Each actuator settles on one thing; the actuators do not have to agree.
+ *
+ * This is the invariant that replaced "one action per tick". A body cannot
+ * tilt up and down at once, so within a lobe the competition is real — but a
+ * fish absolutely can pitch down while swimming, and forcing those through one
+ * winner-takes-all lobe made whole actuators unaffordable.
+ */
+export function eachActuatorPicksOneActionButActuatorsRunTogether() {
     const brain = brainFromJson(gene());
     for (const id of ['it_is_food', 'it_is_in_range', 'it_is_above_me', 'it_is_behind_me']) {
         brain.setInput(SENSORY, id, 1);
     }
     brain.step(0.1);
 
-    const active = Object.values(brain.getLobe(DECISION).neurons).filter((n) => n.activationVal > 0);
-    assert.strictEqual(active.length, 1, 'the decision lobe is winner-takes-all');
+    let busy = 0;
+    for (const lobeName of DECISION_LOBES) {
+        const active = Object.values(brain.getLobe(lobeName)?.neurons ?? {})
+            .filter((n) => n.activationVal > 0);
+        assert.ok(active.length <= 1,
+            `${lobeName} should settle on one action, got ${active.length}`);
+        if (active.length) busy++;
+    }
+    assert.ok(busy > 1,
+        'senses arguing for different actuators should drive them all, not just the loudest');
+}
+
+/**
+ * The case the old single-lobe design could not express at all: food below and
+ * ahead means aim down *and* keep swimming, in the same tick.
+ */
+export function aFishCanSwimAndPitchAtTheSameTime() {
+    const brain = brainFromJson(gene());
+    brain.setInput(SENSORY, 'it_is_food', 1);
+    brain.setInput(SENSORY, 'it_is_in_front_of_me', 1);
+    brain.setInput(SENSORY, 'it_is_below_me', 1);
+    brain.step(0.1);
+
+    assert.ok(decisionOutput(brain, 'move_forward') > 0, 'it should still be swimming');
+    assert.ok(decisionOutput(brain, 'tilt_down') > 0, 'and aiming down at the same time');
+    assert.notStrictEqual(lobeOfDecision('move_forward'), lobeOfDecision('tilt_down'),
+        'which only works because they live in different actuator lobes');
 }
 
 export function anUnknownSenseIsSimplyIgnored() {
@@ -137,7 +172,7 @@ export function aBrainGeneRoundTripsThroughAGenome() {
 export function aFishGrowsABrainFromItsDna() {
     const fish = Fish.random(new RNG(11));
     const brain = expressBrain(fish.genome);
-    assert.ok(brain.getLobe(DECISION), 'a fish should have somewhere to decide things');
+    assert.ok(DECISION_LOBES.every((l) => brain.getLobe(l)), 'a fish should have somewhere to decide things');
     assert.ok(Object.keys(brain.getLobe(SENSORY).neurons).length > 0);
 }
 
@@ -283,7 +318,7 @@ export function breedingTwoFishProducesAViableBrain() {
         brain.setInput(SENSORY, 'it_is_food', 1);
         brain.step(0.1);
     }
-    assert.ok(brain.getLobe(DECISION), 'the child should be able to decide something');
+    assert.ok(DECISION_LOBES.every((l) => brain.getLobe(l)), 'the child should be able to decide something');
 }
 
 export function aBrainThatLearnsChangesItsWeights() {
@@ -317,4 +352,137 @@ export function aReflexCannotBeTrainedAway() {
         brain.step(0.1);
     }
     assert.strictEqual(reflex.weight, before, 'punishment must not erode a hard reflex');
+}
+
+
+// --- attention slots --------------------------------------------------------
+
+/** Every weight feeding slot i's salience, keyed by what it comes from. */
+function slotWeights(brain, i) {
+    const all = [
+        ...Object.values(brain.synapses),
+        ...Object.values(brain.lobes).flatMap((l) => Object.values(l.synapses)),
+    ];
+    const out = {};
+    for (const s of all) {
+        if (s.to !== `attend_${i}` && s.to !== `hungry_food_${i}`) continue;
+        out[`${s.from}->${s.to}`.replace(/\d+/g, '#')] = s.weight;
+    }
+    return out;
+}
+
+export function everyAttentionSlotAsksTheSameQuestion() {
+    // A slot index means nothing but "the nth nearest thing right now", so the
+    // five have to be interchangeable. Letting mutation drift them apart makes
+    // a fish prefer whatever lands in its best-weighted slot rather than
+    // whatever is actually closest.
+    const brain = expressBrain(Fish.random(new RNG(31)).genome);
+    const first = slotWeights(brain, 0);
+
+    for (let i = 1; i < ATTENTION_SLOTS; i++) {
+        assert.deepStrictEqual(slotWeights(brain, i), first, `slot ${i} differs from slot 0`);
+    }
+}
+
+export function tiedSlotsSurviveHeavyMutation() {
+    let data = starterBrainGene();
+    const rng = new RNG(17);
+    for (let i = 0; i < 40; i++) data = tieAttentionSlots(mutateBrainGene(data, rng, 1, 2));
+
+    const brain = brainFromJson(data);
+    const first = slotWeights(brain, 0);
+    for (let i = 1; i < ATTENTION_SLOTS; i++) {
+        assert.deepStrictEqual(slotWeights(brain, i), first, `slot ${i} drifted apart`);
+    }
+}
+
+export function tiedSlotsStillVaryBetweenFish() {
+    // Tying is within a fish, not across the population — evolution still has
+    // something to select on.
+    const rng = new RNG(5);
+    const weightOf = () => {
+        const brain = expressBrain(Fish.random(rng).genome);
+        return slotWeights(brain, 0)['#_distance->attend_#'];
+    };
+    const sample = new Set([weightOf(), weightOf(), weightOf(), weightOf()]);
+    assert.ok(sample.size > 1, 'different fish should weigh distance differently');
+}
+
+export function attentionPrefersTheNearestOfSeveralFoods() {
+    const brain = brainFromJson(starterBrainGene());
+    for (let i = 0; i < 6; i++) {
+        // Three flakes, slot 0 nearest (distance reads 1 when close).
+        brain.setInput(SENSORY, '0_is_food', 1); brain.setInput(SENSORY, '0_distance', 0.9);
+        brain.setInput(SENSORY, '1_is_food', 1); brain.setInput(SENSORY, '1_distance', 0.5);
+        brain.setInput(SENSORY, '2_is_food', 1); brain.setInput(SENSORY, '2_distance', 0.2);
+        brain.setInput(DRIVE, 'hunger', 1);
+        brain.step(0.1);
+    }
+    assert.strictEqual(readFocusSlot(brain), 0, 'should settle on the closest flake');
+}
+
+export function attentionFollowsTheFoodThatBecomesNearest() {
+    // If a further flake becomes the closer one, attention should move to it.
+    const brain = brainFromJson(starterBrainGene());
+    const drive = (d0, d1) => {
+        for (let i = 0; i < 6; i++) {
+            brain.setInput(SENSORY, '0_is_food', 1); brain.setInput(SENSORY, '0_distance', d0);
+            brain.setInput(SENSORY, '1_is_food', 1); brain.setInput(SENSORY, '1_distance', d1);
+            brain.setInput(DRIVE, 'hunger', 1);
+            brain.step(0.1);
+        }
+        return readFocusSlot(brain);
+    };
+    assert.strictEqual(drive(0.9, 0.3), 0);
+    assert.strictEqual(drive(0.3, 0.9), 1, 'attention should follow the nearer flake');
+}
+
+export function foodStillBeatsACloserFishWhenHungry() {
+    // Tying must not undo the drive gate.
+    const brain = brainFromJson(starterBrainGene());
+    for (let i = 0; i < 6; i++) {
+        brain.setInput(SENSORY, '0_is_fish', 1); brain.setInput(SENSORY, '0_distance', 0.95);
+        brain.setInput(SENSORY, '1_is_food', 1); brain.setInput(SENSORY, '1_distance', 0.5);
+        brain.setInput(DRIVE, 'hunger', 1);
+        brain.step(0.1);
+    }
+    assert.strictEqual(readFocusSlot(brain), 1, 'a hungry fish should still pick the food');
+}
+
+/**
+ * An actuator nobody wired should sit still.
+ *
+ * With one lobe per actuator there is nothing strong for a stray neuron to
+ * lose to, so the smallest bias drift would otherwise win its lobe outright
+ * and drive that actuator forever. Measured before the resting threshold
+ * existed: fish worked their bladders 14.6% of the time on a bias of 0.005,
+ * with not one synapse leading into the lobe.
+ */
+export function anUnwiredActuatorStaysStill() {
+    const rng = new RNG(11);
+    const world = new World({
+        seed: 'deadband', population: 12, minds: 'brain',
+        tank: { widthTiles: 40, heightTiles: 24, tileSize: 16 },
+    });
+
+    // Nothing in the starter brain drives the bladder, so any use of it here
+    // is noise rather than a decision.
+    for (const swimmer of world.swimmers) {
+        const into = Object.values(swimmer.controller.brain.synapses ?? {})
+            .filter((s) => s.toLobe === BUOYANCY).length;
+        assert.strictEqual(into, 0, 'this test assumes an unwired bladder');
+    }
+
+    let driven = 0;
+    let ticks = 0;
+    for (let i = 0; i < 60 * 30; i++) {
+        world.stepOnce();
+        for (const swimmer of world.swimmers) {
+            ticks++;
+            if ((swimmer.actions.floatUp ?? 0) > 0 || (swimmer.actions.sink ?? 0) > 0) driven++;
+        }
+    }
+    assert.ok(driven / ticks < 0.1,
+        `an unwired bladder should mostly rest, ran ${(100 * driven / ticks).toFixed(1)}% of ticks`);
+    void rng;
 }

@@ -15,8 +15,12 @@ import { Pilot } from './pilot.js';
 import { BrainPilot } from './brain-pilot.js';
 import { sense } from './senses.js';
 import { applyActions, EAT, BITE } from './actions.js';
-import { Food, FLAKE } from './food.js';
+import { Food, FLAKE, MEAT } from './food.js';
 import { energyCapacity, startingEnergy, energyCost, DIGESTIVE_EFFICIENCY } from './metabolism.js';
+import {
+    causeOfDeath, readyToBreed, meatEnergy, MEAT_LIFESPAN,
+    BREEDING_COST, HATCH_EFFICIENCY, COURTSHIP_RANGE, DEFAULT_MAX_POPULATION,
+} from './lifecycle.js';
 
 export const FIXED_STEP = 1 / 60;
 const MAX_CATCHUP = 5; // steps per frame, so a slow tab cannot spiral
@@ -30,12 +34,27 @@ export class Swimmer {
         this.actions = {};
         this.meals = 0;
 
+        /**
+         * What it last perceived. Kept so the view can show what a fish is
+         * considering and what it settled on — attention is invisible
+         * otherwise, and it decides everything downstream.
+         */
+        this.senses = null;
+
         /** What it has left to spend on living. Food is the only source. */
         this.energy = startingEnergy(fish.physical);
         this.capacity = energyCapacity(fish.physical);
 
         /** Total burned over its life, so a fish's history is inspectable. */
         this.burned = 0;
+
+        /** Seconds lived, and how far down the family tree it sits. */
+        this.age = 0;
+        this.generation = 0;
+        this.children = 0;
+
+        /** When it last bred, so it cannot spawn every tick it is well fed. */
+        this.lastBredAt = -Infinity;
     }
 
     /**
@@ -65,8 +84,10 @@ export class Swimmer {
 
     /** Sense, decide, act — and pay for it. */
     step(world, dt) {
+        this.age += dt;
         // The mind's attention, decided last tick, chooses what 'it' refers to.
         const senses = sense(this, world, this.controller.focusSlot ?? null);
+        this.senses = senses;
         this.actions = this.controller.decide(senses, this, world.tank, dt);
         applyActions(this.body, this.actions, dt);
 
@@ -74,7 +95,12 @@ export class Swimmer {
         const effort = Math.abs(this.body.thrustCommand);
         this.body.step(world.tank, dt);
 
-        const spent = energyCost(this.body.physical, effort, dt);
+        // The mouth is charged for being open, not for finding anything: a
+        // fish pays for the snap either way, which is the whole point.
+        const spent = energyCost(this.body.physical, effort, dt, {
+            eating: this.actions[EAT] ?? 0,
+            biting: this.actions[BITE] ?? 0,
+        });
         this.energy = Math.max(0, this.energy - spent);
         this.burned += spent;
     }
@@ -84,7 +110,24 @@ export class World {
     /**
      * @param {{tank?: object, seed?: number|string, population?: number}} options
      */
-    constructor({ tank = {}, seed = 1, population = 18, minds = 'brain' } = {}) {
+    constructor({
+        tank = {}, seed = 1, population = 18, minds = 'brain',
+        maxPopulation = DEFAULT_MAX_POPULATION, breeding = true, inheritance = true,
+    } = {}) {
+        /** A tank has room for only so many fish. */
+        this.maxPopulation = maxPopulation;
+        this.breeding = breeding;
+
+        /**
+         * Whether children resemble their parents.
+         *
+         * Turning this off is the control arm for any claim that the tank is
+         * evolving: births, deaths, energy and population all behave exactly as
+         * before, and the *only* difference is that offspring are random rather
+         * than inherited. If a measurement improves with it off as well, what
+         * was measured was drift or a survivorship artefact, not selection.
+         */
+        this.inheritance = inheritance;
         this.seed = seed;
         /** 'brain' grows a neural mind from DNA; 'pilot' uses the hard-coded one. */
         this.minds = minds;
@@ -93,6 +136,13 @@ export class World {
 
         this.swimmers = [];
         this.food = [];
+
+        /** A running tally, so a tank's history is visible without watching it. */
+        this.births = 0;
+        this.deaths = 0;
+        this.generation = 0;
+        /** Deaths this step, for a view that wants to mark them. */
+        this.obituaries = [];
         /** Bites landed this step, for a health system that does not exist yet. */
         this.bites = [];
 
@@ -148,6 +198,8 @@ export class World {
         for (const food of this.food) food.step(this.tank, dt);
 
         this.#resolveMouths();
+        this.#resolveDeaths();
+        if (this.breeding) this.#resolveBreeding();
 
         // Clear away anything eaten or rotted.
         if (this.food.some((f) => f.eaten || f.spoiled)) {
@@ -195,6 +247,91 @@ export class World {
                 }
             }
         }
+    }
+
+    /**
+     * Clear out anything that has starved or run out of years.
+     *
+     * A dead fish leaves meat behind, which the living can eat — so a die-off
+     * feeds the survivors, and the `bite` action and the `it_is_meat` sense
+     * finally refer to something real.
+     */
+    #resolveDeaths() {
+        this.obituaries.length = 0;
+
+        for (let i = this.swimmers.length - 1; i >= 0; i--) {
+            const swimmer = this.swimmers[i];
+            const cause = causeOfDeath(swimmer);
+            if (!cause) continue;
+
+            this.swimmers.splice(i, 1);
+            this.deaths++;
+            this.obituaries.push({ swimmer, cause, x: swimmer.x, y: swimmer.y });
+
+            this.food.push(new Food({
+                x: swimmer.x,
+                y: swimmer.y,
+                kind: MEAT,
+                size: Math.max(3, Math.round(swimmer.body.physical.height * 0.35)),
+                energy: meatEnergy(swimmer.body.physical),
+            }));
+            this.food[this.food.length - 1].lifespan = MEAT_LIFESPAN;
+        }
+    }
+
+    /**
+     * Pair up any two fish that are well fed, grown, off cooldown and close
+     * enough to meet. Nothing in the brain seeks a mate yet, so breeding is a
+     * consequence of two successful fish happening to be in the same water —
+     * which still selects, because only successful fish get there.
+     */
+    #resolveBreeding() {
+        if (this.swimmers.length >= this.maxPopulation) return;
+
+        const ready = this.swimmers.filter((s) => readyToBreed(s, this.time));
+        if (ready.length < 2) return;
+
+        for (let i = 0; i < ready.length; i++) {
+            for (let j = i + 1; j < ready.length; j++) {
+                if (this.swimmers.length >= this.maxPopulation) return;
+
+                const a = ready[i];
+                const b = ready[j];
+                // Both may have bred earlier in this same pass.
+                if (!readyToBreed(a, this.time) || !readyToBreed(b, this.time)) continue;
+
+                const reach = Math.max(a.body.physical.length, b.body.physical.length) * COURTSHIP_RANGE;
+                if (Math.hypot(a.x - b.x, a.y - b.y) > reach) continue;
+
+                this.#breed(a, b);
+            }
+        }
+    }
+
+    #breed(a, b) {
+        const child = this.inheritance
+            ? Fish.breed(a.fish, b.fish, this.rng, 0.12, 0.15)
+            : Fish.random(this.rng);
+
+        // Both parents pay, whether or not the child finds room.
+        const spend = (parent) => {
+            const cost = parent.capacity * BREEDING_COST;
+            parent.energy = Math.max(0, parent.energy - cost);
+            parent.lastBredAt = this.time;
+            parent.children++;
+            return cost;
+        };
+        const dowry = (spend(a) + spend(b)) * HATCH_EFFICIENCY;
+
+        const swimmer = this.spawn(child, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+        if (!swimmer) return null;
+
+        // A child starts on what its parents put into it, not a full tank.
+        swimmer.energy = Math.min(swimmer.capacity, dowry);
+        swimmer.generation = Math.max(a.generation, b.generation) + 1;
+        this.generation = Math.max(this.generation, swimmer.generation);
+        this.births++;
+        return swimmer;
     }
 
     /**

@@ -16,9 +16,18 @@ python3 -m http.server 8123
 Then open <http://localhost:8123>. (Any static server works; ES modules just need
 to be served over http rather than opened as `file://`.)
 
-- `index.html` — the aquarium.
-- `lab.html` — the fish lab: edit a fish's genes and watch its brain think.
-- `hatchery.html` — the body gallery: inspect genes, breed fish, paste DNA.
+It is **one app with three views**, switched from the top bar or by URL hash:
+
+- **Tank** (`#tank`) — the aquarium. Tap the water to feed, tap a fish to follow.
+- **Lab** (`#lab`) — a live strip of everything swimming; pick one to see its
+  genes and watch its actual brain think.
+- **Hatchery** (`#hatchery`) — generate and breed fish, and release them.
+
+The simulation is owned by the app, not by any view, so switching views does not
+restart the tank — it keeps running while you are reading a brain, and the lab is
+looking at the live animal rather than a snapshot. Serialising a world to move it
+between pages would have meant persisting every fish's runtime brain state,
+learned weights included, and would still only have given the lab a copy.
 
 ```bash
 npm test
@@ -31,6 +40,21 @@ iterating on body shapes without a browser:
 node tools/ascii-preview.js 6 42
 ```
 
+And a headless evolution runner — the same tank with the real-time cap removed,
+worth roughly 60x at two dozen fish:
+
+```bash
+node tools/evolve.js --minutes 45 --seeds 6 --out data/evolved.json
+```
+
+It runs two arms: one where offspring inherit from their parents, and a
+**control** where they are random instead. Everything else is identical, so the
+gap between the arms is the part attributable to selection. Without that
+comparison there is no way to tell evolution from drift, or from the
+survivorship artefact where late generations only exist in tanks that were
+already doing well. The hatchery's "Load evolved" button reads the saved
+genomes back into the live tank.
+
 ## Status
 
 - **Fish bodies.** Done. Fish generate from DNA, breed, mutate, serialize.
@@ -40,8 +64,33 @@ node tools/ascii-preview.js 6 42
 - **Brains.** Done. The brain-lib engine ported to JS, a `brain` chromosome that
   crosses and mutates, and fish in the tank running on neural minds grown from
   their own DNA. The starter brain is deliberately minimal.
-- **Next.** Digestion and energy, so eating has a cost and hunger is real; and
-  selection, so the fish that forage well are the ones that breed.
+- **One output lobe per actuator.** Done. A fish drives its tail, its pitch, its
+  facing, its bladder and its mouth independently, and every one of those is
+  winner-takes-all only within itself — a body cannot tilt up and down at once,
+  but it can absolutely pitch down while swimming. Collapsing them into a single
+  winner-takes-all lobe had quietly made whole actuators unaffordable: buoyancy
+  accumulates over many consecutive ticks, so `float_up` had to out-argue
+  `move_forward` every one of them, and never did. Splitting the lobes measured
+  3.9x on founding-generation foraging (0.316 to 1.220 per minute, n=96 a side,
+  same seeds), which is the largest single gain so far.
+- **The selection loop.** Done. Fish burn energy, starve, die of old age, leave
+  a corpse the living can scavenge, and breed when they are well fed enough to
+  afford it. Offspring are crossed and mutated from their parents' genomes, so
+  a brain that feeds itself is a brain that gets copied. Working the mouth costs
+  energy, so a fish that snaps at everything pays for it — which is what makes
+  telling food from rock worth evolving.
+- **The evolution runner.** Done. `tools/evolve.js` runs tanks headless with a
+  fixed feeding protocol, many seeds, and a no-heredity control arm, and reports
+  foraging fitness per generation. Heredity roughly doubles how much a tank
+  reproduces (34.2 births against 16.0, all six seeds agreeing, signed-rank
+  p = 0.036). Per-fish foraging leans the same way at every matched generation
+  but stays inside the noise, so that part is not yet established.
+- **Next.** A concept lobe: neurons standing for conjunctions like
+  "hungry AND it is food AND it is in front of me", named by their own content
+  so two lineages that discover the same idea merge rather than duplicate. The
+  wiring today is one linear layer, which cannot represent a conjunction at all
+  — `eat` fires on anything within reach because three weights and a bias
+  cannot say "reachable AND edible".
 
 ## How it fits together
 
@@ -85,11 +134,18 @@ src/sim/
   brain-pilot.js  a mind that is an actual brain
   food.js       flakes that sink, drift and get eaten
   world.js      tank + swimmers + food, stepped on a fixed timestep
-src/demo/
-  tank.js       the aquarium page
-  lab.js        the fish lab page
-  hatchery.js   the body gallery page
+src/app/
+  app.js        the shell: one loop, hash routing, view lifecycle
+  simulation.js the running world, owned here so views can come and go
+  views/tank.js, views/lab.js, views/hatchery.js
+index.html      the app shell
+styles.css      one stylesheet for the whole app
 ```
+
+A view is a small object with `mount(host, simulation)`, `unmount()` and an
+optional `frame()`. It holds its own DOM and camera, and nothing else: anything
+worth keeping between views — the world, the followed fish, whether it is
+paused — lives on the Simulation.
 
 Only `fish/renderer.js` and `tank/render.js` touch a canvas. Everything else is
 plain data and runs under node, which is why terrain, physics, cameras and bodies
@@ -247,11 +303,22 @@ what the    what     how interesting   what "it"   what to
 eyes see    it wants each slot is       refers to   do about it
 ```
 
-**Attention** carries five slots, one per object in sight. Each slot has a
-salience neuron fed by how close the object is and what it is, and the **focus**
-lobe is winner-takes-all over those — whichever slot wins becomes "it", and only
-"it" gets spatial senses. That is why attention has to resolve before a fish can
-steer at all.
+**Attention** carries five slots, one per object in sight, nearest first. Each
+slot has a salience neuron fed by how close the object is and what it is, and
+the **focus** lobe is winner-takes-all over those — whichever slot wins becomes
+"it", and only "it" gets spatial senses. That is why attention has to resolve
+before a fish can steer at all.
+
+The five slots **share one set of weights**. A slot index means nothing except
+"the nth nearest thing right now", so wiring them as five independent copies
+just lets mutation drift them apart — and then a fish prefers whatever lands in
+its best-weighted slot instead of whatever is actually closest. Measured, that
+had fish attending to a *further* flake 79% of the time, which looks exactly
+like being unable to choose between two pieces of food. Tying them fixed it:
+attention now lands on the nearest food 80% of the time instead of 21%. New
+wiring that mutation finds for one slot is replicated to all of them, so
+evolution still tunes attention — it tunes all five slots together, which is
+the only version of the question that means anything.
 
 **Drives** feed into attention through a soft AND gate per slot: `hungry_food_i`
 is two unit inputs against a bias of -1, so it only speaks up when that slot
@@ -277,6 +344,19 @@ schema that brings its own crossover, mutation and serialization strategies.
 Crossover merges lobes by name and neurons by id, blending shared scalars and
 coin-picking discrete traits; synapses are keyed by what they connect, so the
 same connection found by both parents is recognised as the same connection.
+
+The lab edits a **scratch fish**, never a live one: rewriting a swimming fish's
+genes would re-grow its body and re-express its brain, throwing away everything
+it had learned. "Copy to scratch" takes a duplicate you can edit, and "release
+into tank" puts it back in the water. The hatchery releases offspring the same
+way, so all three views feed each other.
+
+Selecting a fish also rings what it can see: a thin dashed circle around each
+object in its attention slots — the handful it is weighing up — and a solid
+amber one, joined to the fish by a line, around whichever it settled on. That
+one is "it", the object every `it_*` sense is about. Attention is invisible
+otherwise, and a fish swimming past food looks like a bug rather than a fish
+that was busy looking at something else.
 
 Selecting a fish in the tank shows its brain live in the corner, drawn by the
 same renderer with neuron names alongside. Tap the panel to expand it over the
@@ -313,6 +393,28 @@ about a quarter of a fish.
 `hunger` is no longer a clock: it is how empty the fish is, so the drive that
 feeds the attention lobe is one the fish's own behaviour changes. Nothing dies
 yet — this is the first half of a selection loop, not the whole thing.
+
+### Living and dying
+
+Energy is what closes the loop. A fish that runs out **starves**, and one that
+runs out of years dies of old age; either way it leaves a **corpse**, which is
+just food of a different kind, and the living scavenge it. That is what
+`it_is_meat` and the corpse both exist for — and it matters more than it sounds,
+because recycling that energy took a test population from 16 fish and generation
+5 to 22 fish and generation 7.
+
+**Breeding** is deliberately expensive: a fish must be well fed, grown up, off
+its cooldown, and close enough to another fish in the same state. Both parents
+pay a share of their capacity, and the child hatches on what they put in rather
+than a full tank. Nothing in the brain seeks a mate yet, so breeding happens
+when two *successful* fish happen to meet — which still selects, because only a
+fish that has been feeding itself well gets to that state at all.
+
+The energy constants are a **bootstrap**, and the comment in `metabolism.js`
+says so. The starter brain forages badly, and at three times the current cost a
+tank went extinct within ten minutes no matter how much food it was shown, which
+leaves evolution nothing to work with. They should be tightened as fish get
+better at feeding themselves.
 
 ### Food
 

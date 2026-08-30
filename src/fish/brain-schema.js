@@ -10,7 +10,7 @@
 //   drive    -> what the body wants (hunger now; more to come)
 //   attention-> how interesting each slot is, drives included
 //   focus    -> winner-takes-all over that: the winner becomes "it"
-//   decision -> winner-takes-all over actions
+//   act_*    -> one winner-takes-all lobe per actuator
 //
 // Only the focused object gets spatial senses (`it_is_in_front_of_me` and so
 // on), which is why attention has to be resolved before a fish can steer.
@@ -24,16 +24,36 @@ export const SENSORY = 'sensory';
 export const DRIVE = 'drive';
 export const ATTENTION = 'attention';
 export const FOCUS = 'focus';
-export const DECISION = 'decision';
+
+/**
+ * One output lobe per actuator, rather than one lobe for every action.
+ *
+ * A single winner-takes-all lobe over all actions says a fish may do exactly
+ * one thing per tick, which is not how a fish works: it pitches down *while*
+ * swimming, trims its bladder *while* hunting. Worse, it silently made whole
+ * actuators unreachable. Buoyancy accumulates — `inflation` integrates over
+ * many consecutive ticks — so `float_up` had to beat `move_forward` again and
+ * again to do anything at all, and in a lineage that eats by swimming it never
+ * could. Depth control was not unevolved, it was unaffordable.
+ *
+ * Splitting by actuator keeps the half of winner-takes-all that is real — one
+ * body cannot tilt up and down at once, one mouth cannot gulp and lunge — and
+ * drops the half that was an accident of packaging.
+ */
+export const LOCOMOTION = 'act_locomotion';
+export const PITCH = 'act_pitch';
+export const FACING = 'act_facing';
+export const BUOYANCY = 'act_buoyancy';
+export const MOUTH = 'act_mouth';
 
 export { ATTENTION_SLOTS };
 
 /** Per-slot sense inputs, named as docs/fish_senses.md has them. */
-export const slotSenses = (i) => [`${i}_is_food`, `${i}_is_fish`, `${i}_distance`];
+export const slotSenses = (i) => [`${i}_is_food`, `${i}_is_meat`, `${i}_is_fish`, `${i}_distance`];
 
 /** Senses about whichever object is currently in focus. */
 export const IT_SENSES = [
-    'it_is_food', 'it_is_fish',
+    'it_is_food', 'it_is_meat', 'it_is_fish',
     'it_is_in_front_of_me', 'it_is_behind_me',
     'it_is_above_me', 'it_is_below_me',
     'it_is_in_range', 'it_distance',
@@ -59,16 +79,39 @@ export const ALL_INPUT_NEURONS = [...DRIVE_NEURONS, ...SENSE_NEURONS];
  * The actions a brain can decide on, from docs/fish_actions.md, in a stable
  * order. `idle` is explicit rather than letting "no winner" mean anything.
  */
-export const DECISION_NEURONS = [
-    'idle', 'tilt_up', 'tilt_down', 'move_forward', 'move_backward',
-    'brake', 'flip_left', 'flip_right', 'flip', 'eat', 'bite',
+export const ACTION_GROUPS = [
+    // `idle` is explicit rather than letting "no winner" mean anything. The
+    // other groups need no equivalent: nothing above zero simply means the
+    // actuator is not being driven this tick, which is a real resting state.
+    { lobe: LOCOMOTION, neurons: ['idle', 'move_forward', 'move_backward', 'brake'] },
+    { lobe: PITCH, neurons: ['tilt_up', 'tilt_down'] },
+    { lobe: FACING, neurons: ['flip', 'flip_left', 'flip_right'] },
+    { lobe: BUOYANCY, neurons: ['float_up', 'sink'], organ: true },
+    { lobe: MOUTH, neurons: ['eat', 'bite'] },
 ];
 
+export const DECISION_LOBES = ACTION_GROUPS.map((g) => g.lobe);
+
+export const DECISION_NEURONS = ACTION_GROUPS
+    .filter((g) => !g.organ).flatMap((g) => g.neurons);
+
 /** Actions that turn the body and must not outlive the reason for turning. */
-const FLIP_DECISIONS = ['flip', 'flip_left', 'flip_right'];
+const FLIP_DECISIONS = ACTION_GROUPS.find((g) => g.lobe === FACING).neurons;
 
 /** Only meaningful for a fish that has the organ. */
-export const BLADDER_DECISIONS = ['float_up', 'sink'];
+export const BLADDER_DECISIONS = ACTION_GROUPS.find((g) => g.organ).neurons;
+
+/** Which actuator lobe a given action neuron lives in. */
+export function lobeOfDecision(name) {
+    const group = ACTION_GROUPS.find((g) => g.neurons.includes(name));
+    return group ? group.lobe : null;
+}
+
+/** Read one action neuron without the caller needing to know its lobe. */
+export function decisionOutput(brain, name) {
+    const lobe = lobeOfDecision(name);
+    return lobe ? brain.getOutput(lobe, name) : 0;
+}
 
 /** Maps a decision neuron name onto the action name the body understands. */
 export const DECISION_TO_ACTION = {
@@ -91,6 +134,22 @@ const neuron = (id, extra = {}) => ({
     id, bias: 0, activation: 0, activation_val: 0, external_lobe_input: 0,
     learning_rate: 0, decay_rate: 0, max_value: 0, min_value: 0, threshold: 0,
     ...extra,
+});
+
+/**
+ * One action neuron, with the biases that make the starter brain behave.
+ */
+const actionNeuron = (id, y) => neuron(id, {
+    x: 860, y,
+    // A standing nudge to swim, so a brain with nothing to say still moves,
+    // and eat's AND bias, which keeps it quiet unless both inputs are up.
+    bias: id === 'move_forward' ? 0.15 : id === 'eat' ? -1.6 : id === 'idle' ? 0.05 : 0,
+    // Turning around is a one-shot: it has to stop wanting it the instant it
+    // is done. The lobe persists so that steady choices do not flicker, but a
+    // lingering flip makes a fish spin on the spot — it turns, the stale urge
+    // is still there a tick later, and it turns straight back. A fast decay of
+    // its own lets this one neuron follow its input down.
+    decay_rate: FLIP_DECISIONS.includes(id) ? 25 : 0,
 });
 
 const synapse = (fromLobe, from, toLobe, to, weight, plastic = true) => ({
@@ -143,14 +202,20 @@ function attentionWiring() {
         neurons.push(neuron(`hungry_food_${i}`, { bias: -1, x: 300, y: 60 + i * 58 }));
         neurons.push(neuron(`attend_${i}`, { x: 480, y: 74 + i * 58 }));
 
-        // The gate: food AND hunger.
+        // The gate: something edible AND hunger. Meat counts — a corpse is
+        // food to whatever is still swimming, which is the whole reason a dead
+        // fish leaves one.
         synapses.push(synapse(SENSORY, `${i}_is_food`, ATTENTION, `hungry_food_${i}`, 1.0, false));
+        synapses.push(synapse(SENSORY, `${i}_is_meat`, ATTENTION, `hungry_food_${i}`, 1.0, false));
         synapses.push(synapse(DRIVE, 'hunger', ATTENTION, `hungry_food_${i}`, 1.0, false));
 
-        // What makes a slot worth attending to.
+        // What makes a slot worth attending to. Distance carries real weight:
+        // among several equally edible things, the near one should win clearly,
+        // or the fish dithers between them.
         synapses.push(synapse(ATTENTION, `hungry_food_${i}`, ATTENTION, `attend_${i}`, 0.9));
-        synapses.push(synapse(SENSORY, `${i}_distance`, ATTENTION, `attend_${i}`, 0.5));
+        synapses.push(synapse(SENSORY, `${i}_distance`, ATTENTION, `attend_${i}`, 0.9));
         synapses.push(synapse(SENSORY, `${i}_is_food`, ATTENTION, `attend_${i}`, 0.3));
+        synapses.push(synapse(SENSORY, `${i}_is_meat`, ATTENTION, `attend_${i}`, 0.3));
         // Other fish register faintly. Nothing acts on it yet; it is the hook
         // mating and fleeing will pull on.
         synapses.push(synapse(SENSORY, `${i}_is_fish`, ATTENTION, `attend_${i}`, 0.12));
@@ -165,33 +230,45 @@ function attentionWiring() {
  * Getting to the food and eating it, and nothing else.
  *
  * `eat` is an AND gate in its own right: it needs both a reachable thing and
- * that thing being food, so the bias sits below either input on its own. It
- * also has to out-argue `move_forward`, or a fish swims straight through its
- * dinner — the decision lobe only ever lets one action win.
+ * that thing being food, so the bias sits below either input on its own. That
+ * gate is still a fake — three weights and a bias cannot express a real
+ * conjunction, so `it_is_in_range` at 1.8 clears the -1.6 bias by itself and a
+ * fish snaps at anything within reach. It is left as it is deliberately: the
+ * mouth now costs energy to work, so wasted snaps are finally selected
+ * against, which is the gradient a concept neuron would climb.
  */
 function decisionWiring(decisions) {
+    // Each action neuron knows which actuator lobe it lives in, so the wiring
+    // below reads as "sense drives action" without naming lobes at every line.
+    const drive = (from, to, weight, plastic = true) =>
+        synapse(SENSORY, from, lobeOfDecision(to), to, weight, plastic);
+
     const synapses = [
         // Swimming is driven by the target actually being ahead, not merely by
         // food existing somewhere. When `it_is_food` alone carried it, a fish
         // that spotted food *behind* itself still voted to swim forward hard
         // enough to out-argue turning around — and swam away from its dinner.
-        synapse(SENSORY, 'it_is_in_front_of_me', DECISION, 'move_forward', 1.1),
-        synapse(SENSORY, 'it_is_food', DECISION, 'move_forward', 0.25),
+        drive('it_is_in_front_of_me', 'move_forward', 1.1),
+        drive('it_is_food', 'move_forward', 0.25),
 
         // Aiming has to beat swimming while the fish is off target, and lose to
         // it once lined up; the decision lobe only lets one action win, so the
         // two take turns.
-        synapse(SENSORY, 'it_is_above_me', DECISION, 'tilt_up', 1.8),
-        synapse(SENSORY, 'it_is_below_me', DECISION, 'tilt_down', 1.8),
+        drive('it_is_above_me', 'tilt_up', 1.8),
+        drive('it_is_below_me', 'tilt_down', 1.8),
 
         // Turning around has to beat everything, or a fish never recovers from
         // overshooting. A reflex, and non-plastic so learning cannot lose it.
-        synapse(SENSORY, 'it_is_behind_me', DECISION, 'flip', 1.5, false),
+        drive('it_is_behind_me', 'flip', 1.5, false),
 
         // Eating is an AND: a reachable thing, and that thing being food. It
         // also has to out-argue swimming, or the fish glides through its meal.
-        synapse(SENSORY, 'it_is_in_range', DECISION, 'eat', 1.8),
-        synapse(SENSORY, 'it_is_food', DECISION, 'eat', 1.5),
+        drive('it_is_in_range', 'eat', 1.8),
+        drive('it_is_food', 'eat', 1.5),
+        // Scavenging. Without this a fish starves beside a corpse: `eat` needs
+        // both a reachable thing and that thing being edible, and meat was not
+        // on the list of things it could recognise as edible.
+        drive('it_is_meat', 'eat', 1.5),
 
     ];
     return synapses.filter((s) => decisions.includes(s.to));
@@ -214,18 +291,22 @@ export function starterBrainGene({ withBladder = true } = {}) {
     const focus = Array.from({ length: ATTENTION_SLOTS }, (_, i) =>
         neuron(`focus_${i}`, { x: 650, y: 74 + i * 58 }));
 
-    const decisionNeurons = decisions.map((id, i) => neuron(id, {
-        x: 860, y: 54 + i * 30,
-        // A standing nudge to swim, so a brain with nothing to say still moves,
-        // and eat's AND bias, which keeps it quiet unless both inputs are up.
-        bias: id === 'move_forward' ? 0.15 : id === 'eat' ? -1.6 : id === 'idle' ? 0.05 : 0,
-        // Turning around is a one-shot: it has to stop wanting it the instant
-        // it is done. The lobe persists so that steady choices do not flicker,
-        // but a lingering flip makes a fish spin on the spot — it turns, the
-        // stale urge is still there a tick later, and it turns straight back.
-        // A fast decay of its own lets this one neuron follow its input down.
-        decay_rate: FLIP_DECISIONS.includes(id) ? 25 : 0,
-    }));
+    // Actuator lobes, stacked down the right-hand side in group order.
+    const actuators = {};
+    let top = 20;
+    for (const group of ACTION_GROUPS) {
+        const ids = group.neurons.filter((id) => decisions.includes(id));
+        if (ids.length === 0) continue;
+
+        const height = 46 + ids.length * 30;
+        actuators[group.lobe] = lobe(group.lobe, asMap(ids.map((id, i) => actionNeuron(id, top + 40 + i * 30))), {
+            x: 820, y: top, width: 190, height,
+            // Choices persist a little, so a fish does not flicker between
+            // actions every tick.
+            persists: true, decay_rate: 2.5, winner_takes_all: true,
+        });
+        top += height + 22;
+    }
 
     const gene = {
         lobes: {
@@ -238,12 +319,7 @@ export function starterBrainGene({ withBladder = true } = {}) {
             [FOCUS]: lobe(FOCUS, asMap(focus),
                 { x: 610, y: 20, width: 160, height: 60 + ATTENTION_SLOTS * 58,
                   winner_takes_all: true }),
-            [DECISION]: lobe(DECISION, asMap(decisionNeurons), {
-                x: 820, y: 20, width: 190, height: 50 + decisions.length * 30,
-                // Decisions persist a little, so a fish does not flicker between
-                // actions every tick.
-                persists: true, decay_rate: 2.5, winner_takes_all: true,
-            }),
+            ...actuators,
         },
         synapses: {},
         modulators: {
@@ -266,6 +342,108 @@ export function starterBrainGene({ withBladder = true } = {}) {
         file(gene, structuredClone(s));
     }
     return gene;
+}
+
+/**
+ * The slot index a name belongs to, or null. `2_distance` and `attend_2` are
+ * both slot 2.
+ */
+function slotOf(name) {
+    const match = /(?:^|_)(\d+)(?:_|$)/.exec(name ?? '');
+    return match ? Number(match[1]) : null;
+}
+
+/** The same name with its slot index blanked, so slots can be compared. */
+const roleOf = (name) => (name ?? '').replace(/(?:^|_)\d+(?:_|$)/, (m) => m.replace(/\d+/, '#'));
+
+/**
+ * Make the attention slots identical to one another.
+ *
+ * The slots are arbitrary positions in a list — slot 3 means nothing except
+ * "the fourth nearest thing right now". Wiring them as five independent copies
+ * lets mutation drift them apart, and then a fish prefers whatever happens to
+ * land in its best-weighted slot rather than whatever is actually nearest.
+ * Measured, that had fish attending to a *further* flake 79% of the time, which
+ * looks exactly like being unable to decide between two pieces of food.
+ *
+ * So the five slots share one set of weights, the way one filter is applied
+ * across an image. Evolution still tunes attention — it just tunes all five
+ * slots together, which is the only version of the question that means anything.
+ */
+export function tieAttentionSlots(gene) {
+    const isSlotNeuron = (name) => /^(?:hungry_food|attend|focus)_\d+$/.test(name ?? '');
+    const withSlot = (name, i) => (slotOf(name) === null ? name : name.replace(/\d+/, String(i)));
+
+    // Bias is part of the question a slot asks, so it ties too.
+    const biasGroups = new Map();
+    for (const lobe of Object.values(gene.lobes ?? {})) {
+        for (const neuron of Object.values(lobe.neurons ?? {})) {
+            if (!isSlotNeuron(neuron.id)) continue;
+            const key = roleOf(neuron.id);
+            if (!biasGroups.has(key)) biasGroups.set(key, []);
+            biasGroups.get(key).push(neuron);
+        }
+    }
+    for (const members of biasGroups.values()) {
+        const bias = members.reduce((a, n) => a + (n.bias ?? 0), 0) / members.length;
+        for (const n of members) n.bias = bias;
+    }
+
+    // Only the per-slot attention machinery is tied: anything feeding a
+    // hungry_food/attend/focus neuron. Wiring elsewhere is left alone.
+    const groups = new Map();
+    const visit = (syn) => {
+        if (!isSlotNeuron(syn.to)) return;
+        const key = `${roleOf(syn.from)}->${roleOf(syn.to)}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(syn);
+    };
+    for (const lobe of Object.values(gene.lobes ?? {})) {
+        for (const syn of Object.values(lobe.synapses ?? {})) visit(syn);
+    }
+    for (const syn of Object.values(gene.synapses ?? {})) visit(syn);
+
+    for (const members of groups.values()) {
+        const weight = members.reduce((a, x) => a + (x.weight ?? 0), 0) / members.length;
+        const template = members[0];
+
+        for (const syn of members) {
+            syn.weight = weight;
+            syn.init_weight = weight;
+            syn.plastic = template.plastic;
+            syn.min_weight = template.min_weight;
+            syn.max_weight = template.max_weight;
+        }
+
+        // A connection mutation found for one slot becomes a connection for all
+        // of them, so a discovery about attention applies to everything the
+        // fish might attend to rather than to an arbitrary list position.
+        const covered = new Set(members.map((x) => slotOf(x.to)));
+        for (let i = 0; i < ATTENTION_SLOTS; i++) {
+            if (covered.has(i)) continue;
+            const from = withSlot(template.from, i);
+            const to = withSlot(template.to, i);
+            if (!neuronExists(gene, template.from_lobe, from)) continue;
+            if (!neuronExists(gene, template.to_lobe, to)) continue;
+
+            const copy = structuredClone(template);
+            copy.from = from;
+            copy.to = to;
+            copy.id = `${from}->${to}`;
+            copy.weight = weight;
+            copy.init_weight = weight;
+            copy.trace = 0;
+            copy.last_used = 0;
+            copy.usage_count = 0;
+            file(gene, copy);
+        }
+    }
+    return gene;
+}
+
+/** Does a lobe in this gene have that neuron? */
+function neuronExists(gene, lobeName, neuronId) {
+    return !!gene.lobes?.[lobeName]?.neurons?.[neuronId];
 }
 
 /** Intra-lobe synapses live on their lobe; cross-lobe ones at brain level. */
@@ -291,17 +469,19 @@ export const BRAIN = defineChromosome('brain', {
 
     /** Every fish starts from the same tiny brain, then mutation varies it. */
     random(rng) {
-        return mutateBrainGene(starterBrainGene(), rng, 1, 1);
+        return tieAttentionSlots(mutateBrainGene(starterBrainGene(), rng, 1, 1));
     },
 
     crossoverData(a, b, rng) {
-        return crossoverBrainGene(a, b, rng);
+        return tieAttentionSlots(crossoverBrainGene(a, b, rng));
     },
 
     mutateData(data, rng, rate, strength) {
         // The genome's overall mutation rate scales the brain's own
-        // probabilities, so one dial drives every chromosome.
-        return mutateBrainGene(data, rng, Math.max(0, rate) * 3, Math.max(0.01, strength) * 6);
+        // probabilities, so one dial drives every chromosome. Attention slots
+        // are re-tied afterwards so they keep answering the same question.
+        return tieAttentionSlots(
+            mutateBrainGene(data, rng, Math.max(0, rate) * 3, Math.max(0.01, strength) * 6));
     },
 });
 

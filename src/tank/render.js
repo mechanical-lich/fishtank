@@ -74,7 +74,10 @@ export class TankRenderer {
 
         for (const swimmer of world.swimmers) this.#drawSwimmer(swimmer, camera);
 
-        if (options.followed) this.#drawFollowRing(options.followed, camera);
+        if (options.followed) {
+            this.#drawAttention(options.followed, camera);
+            this.#drawFollowRing(options.followed, camera);
+        }
         this.#drawGlass(tank, camera);
 
         ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -261,6 +264,61 @@ export class TankRenderer {
         ctx.drawImage(sprite, -width / 2, -height / 2, width, height);
         ctx.restore();
         ctx.globalAlpha = 1;
+    }
+
+    /**
+     * What the followed fish is paying attention to.
+     *
+     * Thin rings mark everything in its attention slots — the handful of things
+     * it is weighing up — and a brighter one marks the winner, the object every
+     * `it_*` sense is about. Without this the whole attention lobe is invisible,
+     * and a fish swimming past food looks like a bug rather than a fish that
+     * was looking at something else.
+     */
+    #drawAttention(swimmer, camera) {
+        const senses = swimmer.senses;
+        if (!senses?.seen?.length) return;
+
+        const { ctx, viewport } = this;
+        const focusRef = senses.focus?.ref ?? null;
+
+        ctx.save();
+        for (const object of senses.seen) {
+            const ref = object.ref;
+            if (!ref || ref.eaten) continue;
+
+            const screen = camera.worldToScreen(ref.x, ref.y, viewport);
+            if (screen.x < -40 || screen.x > viewport.width + 40) continue;
+            if (screen.y < -40 || screen.y > viewport.height + 40) continue;
+
+            // Big enough to sit clear of whatever it is circling.
+            const extent = object.isFish
+                ? (ref.body?.physical?.length ?? 20) * 0.6
+                : (ref.size ?? 3) + 4;
+            const radius = Math.max(7, extent * camera.zoom);
+
+            const focused = ref === focusRef;
+            ctx.beginPath();
+            ctx.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
+            ctx.setLineDash(focused ? [] : [3, 3]);
+            ctx.lineWidth = focused ? 2 : 1;
+            ctx.strokeStyle = focused ? 'rgba(246,173,85,0.95)' : 'rgba(220,234,245,0.4)';
+            ctx.stroke();
+        }
+        ctx.setLineDash([]);
+
+        // A line to whatever it settled on, so the choice is unmistakable.
+        if (focusRef && !focusRef.eaten) {
+            const from = camera.worldToScreen(swimmer.x, swimmer.y, viewport);
+            const to = camera.worldToScreen(focusRef.x, focusRef.y, viewport);
+            ctx.strokeStyle = 'rgba(246,173,85,0.35)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(from.x, from.y);
+            ctx.lineTo(to.x, to.y);
+            ctx.stroke();
+        }
+        ctx.restore();
     }
 
     #drawFollowRing(swimmer, camera) {

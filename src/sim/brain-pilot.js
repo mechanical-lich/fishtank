@@ -6,7 +6,7 @@
 
 import { createActions } from './actions.js';
 import {
-    SENSORY, DRIVE, DECISION, DECISION_TO_ACTION, DRIVE_NEURONS,
+    SENSORY, DRIVE, DECISION_LOBES, DECISION_TO_ACTION, DRIVE_NEURONS,
     expressBrain, readFocusSlot,
 } from '../fish/brain-schema.js';
 import { DOPAMINE, SEROTONIN } from '../brain/modulator.js';
@@ -19,6 +19,23 @@ const TEMPERATURE = 0.01;
 
 /** Ticks a fish sticks with a choice before reconsidering. */
 const COMMITMENT_TICKS = 3;
+
+/**
+ * How strongly an actuator must be driven before it does anything.
+ *
+ * With one lobe per actuator there is no longer a strong action to lose to:
+ * whatever is highest in a lobe wins it, even if that is a neuron nobody wired
+ * sitting on its own bias drift. Random fish get their biases jittered, so an
+ * untouched `float_up` lands on something like 0.005 — and with nothing to
+ * compete against, that wins, and the fish trims its bladder forever on
+ * numerical noise. A resting threshold makes "not driven" a real state again.
+ *
+ * Set well under the 0.15 standing nudge that keeps a fish swimming, so it
+ * silences drift without silencing anything the brain actually means. Real
+ * drive above it still counts, drift included — a lineage that evolves a
+ * standing bladder trim has genuinely discovered something, and should keep it.
+ */
+const MIN_ACTIVATION = 0.05;
 
 /**
  * Senses that report a moment rather than a state.
@@ -48,6 +65,14 @@ export class BrainPilot {
         /** Chemicals waiting to be taken up, the reinforcement pathway. */
         this.chemicals = {};
 
+        /**
+         * What each actuator settled on, keyed by its lobe. A fish drives
+         * several at once — pitching down while swimming forward — so there is
+         * no single "the decision" any more.
+         */
+        this.decisions = {};
+
+        /** The loudest of them, for readouts that want one line of text. */
         this.decision = { action: null, neuron: 'idle', intensity: 0 };
 
         /**
@@ -56,7 +81,8 @@ export class BrainPilot {
          * own choice rather than a fixed rule.
          */
         this.focusSlot = null;
-        this.commitment = 0;
+        /** Ticks each actuator sticks with its choice, keyed by lobe. */
+        this.commitments = {};
         this.accumulator = 0;
 
         /** Exposed for the lab and the tank readout. */
@@ -139,38 +165,44 @@ export class BrainPilot {
     }
 
     /**
-     * Pick an action from the decision lobe.
+     * Pick a winner in each actuator lobe.
      *
-     * The lobe is winner-takes-all, so at most one neuron is left standing. The
-     * softmax is over what survives, at a low temperature, and a fish commits
-     * to its choice for a few ticks rather than dithering every frame.
+     * Every lobe is winner-takes-all within itself, because one body cannot
+     * tilt up and down at once, but the lobes are independent of each other:
+     * a fish can pitch down while swimming forward while working its mouth,
+     * which is what a fish does. Each commits separately, so a slow actuator
+     * like the bladder can hold its choice while the tail changes its mind.
      */
     #choose() {
-        if (this.commitment > 0) {
-            this.commitment--;
-            return;
+        let loudest = { action: null, neuron: 'idle', intensity: 0 };
+
+        for (const lobeName of DECISION_LOBES) {
+            if ((this.commitments[lobeName] ?? 0) > 0) {
+                this.commitments[lobeName]--;
+            } else {
+                this.decisions[lobeName] = this.#chooseIn(lobeName);
+                if (this.decisions[lobeName].action) this.commitments[lobeName] = COMMITMENT_TICKS;
+            }
+
+            const picked = this.decisions[lobeName];
+            if (picked?.action && picked.intensity > loudest.intensity) loudest = picked;
         }
 
-        const lobe = this.brain.getLobe(DECISION);
-        if (!lobe) return;
+        this.decision = loudest;
+    }
+
+    /** The surviving winner of one lobe, or nothing if it has nothing to say. */
+    #chooseIn(lobeName) {
+        const idle = { action: null, neuron: 'idle', intensity: 0 };
+        const lobe = this.brain.getLobe(lobeName);
+        if (!lobe) return idle;
 
         const candidates = [];
         for (const id of Object.keys(lobe.neurons).sort()) {
             const value = lobe.neurons[id].activationVal;
-            if (value > 0) candidates.push({ id, value });
+            if (value >= MIN_ACTIVATION) candidates.push({ id, value });
         }
-
-        if (candidates.length === 0) {
-            this.decision = { action: null, neuron: 'idle', intensity: 0 };
-
-        /**
-         * Which attention slot the focus lobe settled on last tick. The senses
-         * read this to decide what "it" refers to, so attention is the brain's
-         * own choice rather than a fixed rule.
-         */
-        this.focusSlot = null;
-            return;
-        }
+        if (candidates.length === 0) return idle;
 
         const best = Math.max(...candidates.map((c) => c.value));
         const weights = candidates.map((c) => Math.exp((c.value - best) / TEMPERATURE));
@@ -183,20 +215,20 @@ export class BrainPilot {
             if (roll <= 0) { chosen = candidates[i]; break; }
         }
 
-        this.decision = {
+        return {
             neuron: chosen.id,
             action: DECISION_TO_ACTION[chosen.id] ?? null,
             // Critters executed everything at a fixed magnitude; here the
             // analog activation finally gets used as the action's intensity.
             intensity: Math.max(0, Math.min(1, chosen.value)),
         };
-        this.commitment = COMMITMENT_TICKS;
     }
 
     #toActions() {
         const actions = createActions();
-        const { action, intensity } = this.decision;
-        if (action) actions[action] = intensity;
+        for (const picked of Object.values(this.decisions)) {
+            if (picked?.action) actions[picked.action] = picked.intensity;
+        }
         return actions;
     }
 }
